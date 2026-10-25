@@ -19,6 +19,30 @@ namespace QuickLauncher
             { "添加文件", "Add files" }, { "添加文件夹", "Add folder" }, { "添加网站", "Add website" },
             { "移除选中", "Remove selected" }, { "清空列表", "Clear list" },
             { "名称", "Name" }, { "类型", "Type" }, { "路径 / 网址", "Path / URL" },
+            { "高级界面", "Advanced view" }, { "普通界面", "Basic view" },
+            { "切换到高级复杂界面", "Switch to advanced view" }, { "切换到普通界面", "Switch to basic view" },
+            { "切换回简约界面", "Back to simple view" },
+            { "该项目延迟 {0} 秒，高于目标项目的 {1} 秒，无法前移", "This item has a {0}s delay, longer than the target's {1}s; it cannot move before it" },
+            { "两项延迟不同（{0} 秒 / {1} 秒），无法调整顺序", "Different delays ({0}s / {1}s) prevent reordering" },
+            { "请在当前高级界面设置延迟后重试", "Change the delay in this advanced view and try again" },
+            { "请前往高级界面设置延迟后重试", "Set the delay in the advanced view and try again" },
+            { "重命名方案", "Rename plan" }, { "删除方案", "Delete plan" }, { "方案名称", "Plan name" },
+            { "请输入 1–40 个字符的方案名称", "Enter a plan name with 1–40 characters" },
+            { "方案名称包含无效字符", "The plan name contains invalid characters" },
+            { "这个方案名称已被使用", "This plan name is already in use" },
+            { "已切换到{0}", "Switched to {0}" },
+            { "删除“{0}”？\n仅移除此方案的启动记录，原文件不会被删除。", "Delete \"{0}\"?\nOnly this plan's launch entries will be removed. Original files will be kept." },
+            { "保存", "Save" }, { "启动延迟", "Launch delay" }, { "秒", "seconds" }, { "{0} 秒", "{0} s" },
+            { "立即启动", "Open now" }, { "从点击启动开始计时，0 秒表示立即启动", "Time from clicking Open; 0 seconds opens immediately" },
+            { "相同延迟按列表顺序启动，保存后自动排序", "Equal delays follow list order; saving sorts automatically" },
+            { "请输入 0–86400 之间的整数秒数", "Enter whole seconds between 0 and 86400" },
+            { "方案 {0}", "Plan {0}" }, { "当前方案", "Current plan" }, { "点击切换方案", "Switch to this plan" },
+            { "已切换到方案 {0}", "Switched to Plan {0}" },
+            { "添加方案", "Add plan" }, { "延迟（秒）", "Delay (s)" }, { "设置延迟…", "Set delay…" },
+            { "从点击启动起计时，单位为秒（0–86400）。\n同延迟按列表顺序启动，修改后自动排序。", "Seconds from clicking Open (0–86400).\nEqual delays follow list order. Changes sort automatically." },
+            { "双击延迟列，或右键设置延迟；仅相同延迟可拖动排序。", "Double-click the delay column or right-click to edit. Reorder within equal delays only." },
+            { "取消启动", "Cancel launch" }, { "等待延迟 {0} 秒的项目…", "Waiting for items with a {0}s delay…" },
+            { "已取消尚未发出的启动请求。", "Pending launch requests cancelled." },
             { "网站", "Website" }, { "文件夹", "Folder" }, { "快捷方式", "Shortcut" }, { "文件", "File" }, { "已失效", "Missing" },
             { "仅打开选中的文件", "Open selected items only" }, { "全部打开", "Open all" },
             { "全部打开并退出本软件（Space）", "Open all and exit (Space)" },
@@ -33,6 +57,11 @@ namespace QuickLauncher
             { "关闭", "Close" }, { "最小化", "Minimize" }, { "最大化或还原", "Maximize or restore" },
             { "列表垂直滚动条", "Vertical item scrollbar" },
             { "有新版本", "Update available" }, { "更新 v{0}", "Update v{0}" },
+            { "更新内容", "What's new" }, { "发现新版本 v{0}", "New version v{0} available" },
+            { "立即更新", "Update now" }, { "稍后再说", "Later" },
+            { "在 GitHub 查看完整说明", "View full release notes on GitHub" },
+            { "暂未提供更新内容，可在 GitHub 查看此版本的发布页面。", "Release notes are unavailable. You can view this release on GitHub." },
+            { "无法打开发布页面：", "Could not open the release page: " },
             { "正在下载…", "Downloading…" }, { "下载 {0}%", "Download {0}%" }, { "正在安装…", "Installing…" },
             { "无法获取下载文件的校验值，请稍后重试。", "Could not obtain the download checksum. Please try again later." },
             { "下载文件校验失败，请重试。", "Download checksum mismatch. Please try again." },
@@ -126,13 +155,16 @@ namespace QuickLauncher
             SuspendLayout();
             UiText.Apply(this);
             Text = UiText.T("快捷启动器") + " v" + typeof(MainForm).Assembly.GetName().Version.ToString(3);
-            languageButton.Text = UiText.English ? "切换到中文" : "Switch to English";
+            languageButton.Text = UiText.English ? "切换回中文" : "Switch to English";
             UiText.ApplyMenu(listMenu);
             if (trayMenu != null) UiText.ApplyMenu(trayMenu);
-            if (trayIcon != null) trayIcon.Text = UiText.T("快捷启动器");
+            if (trayIcon != null) trayIcon.Text = TrayToolTip;
             list.Columns[0].Text = UiText.T("名称");
             list.Columns[1].Text = UiText.T("类型");
             list.Columns[2].Text = UiText.T("路径 / 网址");
+            list.Columns[3].Text = UiText.T("延迟（秒）");
+            RefreshPlanView();
+            if (busy && launchCancellation != null) openAll.Text = UiText.T("取消启动");
             foreach (ListViewItem item in list.Items)
                 item.SubItems[1].Text = UiText.TranslateKnown(item.SubItems[1].Text);
             updateButton.Text = availableUpdate == null ? UiText.T("有新版本") : UiText.F("更新 v{0}", availableUpdate.Version.ToString(3));

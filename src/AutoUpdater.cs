@@ -299,8 +299,12 @@ namespace QuickLauncher
 
         static void Restart(UpdatePlan plan)
         {
-            using (var process = Process.Start(new ProcessStartInfo { FileName = Path.Combine(plan.Target, "QuickLauncher.exe"),
-                Arguments = "--updated" + (plan.Portable ? " --portable" : ""), WorkingDirectory = plan.Target, UseShellExecute = false })) { }
+            using (var process = Process.Start(RestartStartInfo(plan))) { }
+        }
+        internal static ProcessStartInfo RestartStartInfo(UpdatePlan plan)
+        {
+            return new ProcessStartInfo { FileName = Path.Combine(plan.Target, "QuickLauncher.exe"),
+                Arguments = "--updated" + (plan.Portable ? " --portable" : ""), WorkingDirectory = plan.Target, UseShellExecute = false };
         }
         static void TryClean(string work)
         {

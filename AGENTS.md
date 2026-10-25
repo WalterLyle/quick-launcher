@@ -6,6 +6,7 @@
 技术栈：C#、WinForms、Windows 自带的 .NET Framework 4.x 编译器，无第三方依赖。
 编译：powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
 验证：运行 dist\QuickLauncher.exe --self-test；测试结果为 tests\work\result.txt。
+测试不得弹出窗口、抢占焦点或启动真实应用，避免打扰用户工作。默认只运行编译及无窗口测试（--self-test-background）；完整 --self-test 会显示界面，未经用户明确要求不得运行。无窗口测试结果为 tests\work\background-result.txt。
 
 核心要求：拖入快捷方式或文件；按钮全部打开；按钮全部打开并退出启动器。
 快捷方式必须交给 Windows Shell 打开，保留其目标、参数与工作目录。

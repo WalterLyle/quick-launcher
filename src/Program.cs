@@ -245,6 +245,60 @@ namespace QuickLauncher
         }
     }
 
+    internal sealed class UpdateDialog : RoundedForm
+    {
+        internal UpdateDialog(ReleaseUpdate update, Font font, Icon icon)
+        {
+            SuspendLayout();
+            Text = UiText.T("更新内容");
+            Font = font;
+            Icon = icon;
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            ClientSize = new Size(640, 480);
+            MinimumSize = new Size(520, 400);
+            StartPosition = FormStartPosition.CenterParent;
+            MaximizeBox = MinimizeBox = false;
+            ShowInTaskbar = false;
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(20), ColumnCount = 1, RowCount = 4 };
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
+            layout.Controls.Add(new Label { Text = UiText.F("发现新版本 v{0}", update.Version.ToString(3)), AutoSize = true, ForeColor = Theme.Text }, 0, 0);
+            // Display release text without interpreting HTML, scripts, or remote images.
+            var notes = new TextBox { Name = "ReleaseNotes", Dock = DockStyle.Fill, Multiline = true,
+                ReadOnly = true, ScrollBars = ScrollBars.Vertical, WordWrap = true, BorderStyle = BorderStyle.None,
+                BackColor = Theme.Surface, ForeColor = Theme.Text,
+                Text = string.IsNullOrWhiteSpace(update.Notes) ? UiText.T("暂未提供更新内容，可在 GitHub 查看此版本的发布页面。")
+                    : update.Notes.Replace("\r\n", "\n").Replace("\n", Environment.NewLine) };
+            var content = new RoundedPanel { Dock = DockStyle.Fill, Padding = new Padding(12), Margin = Padding.Empty };
+            content.Controls.Add(notes);
+            layout.Controls.Add(content, 0, 1);
+            var releaseLink = new LinkLabel { Text = UiText.T("在 GitHub 查看完整说明"), AutoSize = true,
+                LinkColor = Theme.Text, ActiveLinkColor = Theme.Muted, Margin = new Padding(0, 8, 0, 0) };
+            releaseLink.LinkClicked += delegate
+            {
+                try { Process.Start(new ProcessStartInfo(update.DownloadUrl) { UseShellExecute = true }); }
+                catch (Exception ex) { AppMessageBox.Show(this, UiText.T("无法打开发布页面：") + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+            };
+            layout.Controls.Add(releaseLink, 0, 2);
+            var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Margin = Padding.Empty };
+            var install = new RoundedButton { Name = "InstallUpdateButton", Text = UiText.T("立即更新"), DialogResult = DialogResult.OK,
+                Width = 130, Height = 34, Primary = true, BackColor = Theme.Main, Margin = new Padding(8, 0, 0, 0) };
+            var later = new RoundedButton { Name = "LaterUpdateButton", Text = UiText.T("稍后再说"), DialogResult = DialogResult.Cancel,
+                Width = 130, Height = 34, Margin = new Padding(8, 0, 0, 0) };
+            buttons.Controls.Add(install);
+            buttons.Controls.Add(later);
+            layout.Controls.Add(buttons, 0, 3);
+            Body.Controls.Add(layout);
+            CancelButton = later;
+            ActiveControl = notes;
+            Shown += delegate { notes.Select(0, 0); };
+            ResumeLayout(true);
+        }
+    }
+
     public sealed partial class MainForm : RoundedForm
     {
         protected override void WndProc(ref Message message)
@@ -257,7 +311,6 @@ namespace QuickLauncher
         }
 
         readonly string config;
-        readonly List<string> paths = new List<string>();
         readonly DarkListView list = new DarkListView();
         readonly Label status = new Label();
         readonly Button openAll;
@@ -266,10 +319,16 @@ namespace QuickLauncher
         readonly CheckBox autoOpen = new ClearCheckBox();
         readonly CheckBox startWithWindows = new ClearCheckBox();
         NotifyIcon trayIcon;
+        Icon updateTrayIcon;
         ContextMenuStrip trayMenu;
         readonly RoundedContextMenu listMenu = new RoundedContextMenu();
         CapsuleToast additionToast;
         bool startupHandled;
+        bool initialVisibilityHandled;
+        bool initializationStarted;
+        readonly bool startHidden;
+        readonly bool automaticStartup;
+        readonly bool checkForUpdates;
         ReleaseUpdate availableUpdate;
         bool checkingForUpdates;
         bool installingUpdate;
@@ -278,6 +337,8 @@ namespace QuickLauncher
 
         public MainForm(string configPath, bool checkForUpdates = true, bool automaticStartup = true)
         {
+            this.automaticStartup = automaticStartup;
+            this.checkForUpdates = checkForUpdates;
             SuspendLayout();
             config = configPath;
             UiText.SetLanguage(Launcher.LoadLanguage(config) == "en");
@@ -286,20 +347,21 @@ namespace QuickLauncher
                 Icon = (Icon)appIcon.Clone();
             Text = "快捷启动器";
             Font = Theme.UiFont(10.5F);
-            ClientSize = new Size(860, 640);
-            MinimumSize = new Size(720, 540);
+            // Keep the default and minimum frame close to the golden ratio without reducing list height.
+            ClientSize = new Size(1120, 692);
+            MinimumSize = new Size(936, 578);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Theme.Main;
             ForeColor = Theme.Text;
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
 
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(26, 16, 26, 18), ColumnCount = 1, RowCount = 5 };
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(44, 28, 44, 16), ColumnCount = 1, RowCount = 5 };
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 86));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 152));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 88));
             Body.Controls.Add(layout);
             var header = new Panel { Dock = DockStyle.Fill };
             header.Controls.Add(new Label { Text = "你的常用项目，一键就绪", AutoSize = true, Location = new Point(0, 0),
@@ -318,12 +380,15 @@ namespace QuickLauncher
             toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             var addButtons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, Margin = Padding.Empty };
-            addButtons.Controls.Add(MakeButton("添加文件", delegate { AddFiles(); }, false, 105));
+            var addFilesButton = MakeButton("添加文件", delegate { AddFiles(); }, false, 105);
+            addFilesButton.Name = "AddFilesButton";
+            addButtons.Controls.Add(addFilesButton);
             addButtons.Controls.Add(MakeButton("添加文件夹", delegate { AddFolder(); }, false, 120));
             addButtons.Controls.Add(MakeButton("添加网站", delegate { AddWebsiteFromDialog(); }, false, 110));
             var removeButtons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, Margin = Padding.Empty };
             removeButtons.Controls.Add(MakeButton("移除选中", delegate { RemoveSelected(); }, false, 110));
             var clearButton = MakeButton("清空列表", delegate { ClearItems(); }, false, 110);
+            clearButton.Name = "ClearListButton";
             clearButton.Margin = Padding.Empty;
             removeButtons.Controls.Add(clearButton);
             toolbar.Controls.Add(addButtons, 0, 0);
@@ -336,11 +401,14 @@ namespace QuickLauncher
             list.FullRowSelect = true;
             list.HideSelection = false;
             list.MultiSelect = true;
+            list.CanReorder = delegate { return !busy; };
+            list.RowReordered += MoveItem;
             list.ShowItemToolTips = true;
             list.BorderStyle = BorderStyle.None;
             list.Columns.Add("名称", 210);
             list.Columns.Add("类型", 90);
             list.Columns.Add("路径 / 网址", 430);
+            list.Columns.Add("延迟（秒）", 0);
             list.KeyDown += delegate(object sender, KeyEventArgs e) { if (e.KeyCode == Keys.Delete) RemoveSelected(); };
             var openSelected = listMenu.Items.Add("仅打开选中的文件", null, async delegate { await OpenSelectedItems(); });
             listMenu.Opening += delegate { openSelected.Enabled = !busy && list.SelectedIndices.Count > 0; };
@@ -373,60 +441,77 @@ namespace QuickLauncher
                 if (list.Columns.Count < 3) return;
                 float scale = list.IsHandleCreated ? list.DeviceDpi / 96f : 1f;
                 int first = (int)Math.Round(210 * scale), second = (int)Math.Round(90 * scale);
-                int third = Math.Max(1, list.ClientSize.Width - first - second - 1);
+                int delayWidth = workspace.Advanced ? (int)Math.Round(110 * scale) : 0;
+                int third = Math.Max(1, list.ClientSize.Width - first - second - delayWidth - 1);
                 if (list.Columns[0].Width != first) list.Columns[0].Width = first;
                 if (list.Columns[1].Width != second) list.Columns[1].Width = second;
                 if (list.Columns[2].Width != third) list.Columns[2].Width = third;
+                if (list.Columns[3].Width != delayWidth) list.Columns[3].Width = delayWidth;
                 listHeader.Invalidate();
             };
             list.Resize += fitColumns;
             list.DpiChangedAfterParent += fitColumns;
             list.ColumnWidthChanged += delegate { listHeader.Invalidate(); };
-            layout.Controls.Add(listCard, 0, 2);
+            var listHost = new Panel { Name = "ItemsHost", Dock = DockStyle.Fill, Margin = listCard.Margin };
+            listCard.Margin = Padding.Empty;
+            listHost.Controls.Add(listCard);
+            layout.Controls.Add(listHost, 0, 2);
             status.Dock = DockStyle.Fill;
             status.TextAlign = ContentAlignment.MiddleLeft;
             status.ForeColor = Theme.Muted;
             status.Font = Theme.UiFont(9F);
             layout.Controls.Add(status, 0, 3);
-            var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Margin = new Padding(3) };
-            bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
-            bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
-            bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+            var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(3) };
+            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 495));
             bottom.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            var settings = new TableLayoutPanel { Name = "LaunchSettings", Dock = DockStyle.Bottom, Height = 76, ColumnCount = 1, RowCount = 2, Margin = new Padding(0, 0, 14, 0) };
+            settings.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            settings.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
+            var launchArea = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = 76, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty };
+            launchArea.RowStyles.Add(new RowStyle(SizeType.Absolute, 54));
+            launchArea.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
+            bottom.Controls.Add(settings, 0, 0);
+            bottom.Controls.Add(launchArea, 1, 0);
             var launchButtons = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Padding = new Padding(0, 4, 0, 0), Margin = Padding.Empty };
             launchButtons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             launchButtons.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 155));
             launchButtons.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 340));
-            openExit = MakeButton("全部打开并退出本软件（Space）", async delegate { await OpenItems(true); }, true, 330);
+            openExit = MakeButton("全部打开并退出本软件（Space）", async delegate { await OpenItems(true); }, true, 340);
             openExit.Name = "OpenAllAndExitButton";
+            openExit.Margin = Padding.Empty;
             openExit.Height = 48;
             openExit.Font = Theme.UiFont(12F);
-            openAll = MakeButton("全部打开", async delegate { await OpenItems(false); }, false, 145);
+            openAll = MakeButton("全部打开", async delegate {
+                if (busy && launchCancellation != null) launchCancellation.Cancel();
+                else await OpenItems(false);
+            }, false, 145);
             openExit.Anchor = AnchorStyles.Right;
             openAll.Anchor = AnchorStyles.Right;
             launchButtons.Controls.Add(openAll, 1, 0);
             launchButtons.Controls.Add(openExit, 2, 0);
-            bottom.Controls.Add(launchButtons, 0, 0);
-            bottom.Controls.Add(new Label {
+            launchArea.Controls.Add(launchButtons, 0, 0);
+            launchArea.Controls.Add(new Label {
                 Text = "已运行的软件不会重复打开；已打开的文件、文件夹和网站仍会打开。",
                 Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight,
                 Font = Theme.UiFont(9F), ForeColor = Theme.Muted,
-                Margin = new Padding(0, 0, 10, 0)
+                Margin = Padding.Empty
             }, 0, 1);
             autoOpen.Name = "AutoOpenCheckBox";
             autoOpen.Text = "启动本软件后自动打开全部项目，不显示本窗口，仅保留右下角托盘图标（建议开启）";
-            autoOpen.AutoSize = true;
-            autoOpen.Anchor = AnchorStyles.Top | AnchorStyles.Left;
-            autoOpen.Margin = new Padding(0, 2, 0, 8);
+            autoOpen.AutoSize = false;
+            autoOpen.Dock = DockStyle.Fill;
+            ((ClearCheckBox)autoOpen).WrapText = true;
+            autoOpen.Margin = new Padding(0, 0, 0, 2);
             autoOpen.ForeColor = Theme.Muted;
             autoOpen.Font = Theme.UiFont(9F);
             autoOpen.Cursor = Theme.SystemHand;
-            bottom.Controls.Add(autoOpen, 0, 2);
+            settings.Controls.Add(autoOpen, 0, 0);
             startWithWindows.Name = "StartWithWindowsCheckBox";
             startWithWindows.Text = "开机自启（建议开启）";
             startWithWindows.AutoSize = true;
             startWithWindows.Anchor = AnchorStyles.Top | AnchorStyles.Left;
-            startWithWindows.Margin = new Padding(0, 0, 0, 4);
+            startWithWindows.Margin = Padding.Empty;
             startWithWindows.ForeColor = Theme.Muted;
             startWithWindows.Font = Theme.UiFont(9F);
             startWithWindows.Cursor = Theme.SystemHand;
@@ -448,7 +533,7 @@ namespace QuickLauncher
                     AppMessageBox.Show(this, UiText.T("设置开机自启失败：") + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             };
-            bottom.Controls.Add(startWithWindows, 0, 3);
+            settings.Controls.Add(startWithWindows, 0, 1);
             const string authorName = "B站 · 每日DeepSeek消息";
             const string authorUrl = "https://space.bilibili.com/504149815/upload/video";
             string creditText = "作者：" + authorName;
@@ -465,8 +550,13 @@ namespace QuickLauncher
                 try { Launcher.Open((string)e.Link.LinkData); }
                 catch (Exception ex) { AppMessageBox.Show(this, UiText.T("无法打开作者主页：") + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
             };
-            var creditFooter = new Panel { Name = "CreditFooter", Dock = DockStyle.Bottom, Height = 34,
-                Padding = new Padding(26, 0, 18, 0), BackColor = Theme.Main };
+            var creditFooter = new TableLayoutPanel { Name = "CreditFooter", Dock = DockStyle.Bottom, Height = 54,
+                ColumnCount = 4, RowCount = 1, Padding = new Padding(47, 0, 47, 20), BackColor = Theme.Main };
+            creditFooter.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150));
+            creditFooter.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 10));
+            creditFooter.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 170));
+            creditFooter.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            creditFooter.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             const string projectUrl = "https://github.com/WalterLyle/quick-launcher";
             var projectLink = new SystemHandLinkLabel {
                 Name = "ProjectLink", Text = "免费开源软件，Github链接：Quick Launcher", Dock = DockStyle.Bottom, Height = 17, TextAlign = ContentAlignment.BottomRight,
@@ -480,43 +570,68 @@ namespace QuickLauncher
                 try { Launcher.Open(projectUrl); }
                 catch (Exception ex) { AppMessageBox.Show(this, UiText.T("无法打开项目主页：") + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
             };
-            var footerLinks = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Main };
+            var footerLinks = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Main, Margin = Padding.Empty };
             footerLinks.Controls.Add(credit);
             footerLinks.Controls.Add(projectLink);
-            creditFooter.Controls.Add(footerLinks);
+            creditFooter.Controls.Add(footerLinks, 3, 0);
             languageButton = MakeButton("Switch to English", delegate { ToggleLanguage(); }, false, 150);
             languageButton.Name = "LanguageSwitchButton";
             languageButton.Font = Theme.UiFont(9F);
-            languageButton.Dock = DockStyle.Left;
-            creditFooter.Controls.Add(languageButton);
+            languageButton.Dock = DockStyle.Fill;
+            languageButton.Margin = Padding.Empty;
+            creditFooter.Controls.Add(languageButton, 0, 0);
             Body.Controls.Add(creditFooter);
             layout.Controls.Add(bottom, 0, 4);
-            try { paths.AddRange(Launcher.Load(config)); autoOpen.Checked = Launcher.LoadAutoOpen(config); }
+            try { workspace = LaunchWorkspace.Load(config); autoOpen.Checked = Launcher.LoadAutoOpen(config); }
             catch (Exception ex)
             {
                 AppMessageBox.Show(this, UiText.T("无法读取已保存的列表：") + ex.Message + UiText.T("\n原文件将保留。"), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 try { File.Copy(config, config + ".unreadable-" + DateTime.Now.ToString("yyyyMMddHHmmss"), false); }
                 catch { Enabled = false; }
             }
+            InitializePlans(listHost, creditFooter, delegate { fitColumns(list, EventArgs.Empty); });
             RefreshList();
             autoOpen.CheckedChanged += delegate { dirty = true; Persist(); RefreshList(); };
-            Shown += async delegate
-            {
-                EnsureTrayIcon();
-                if (automaticStartup) await RunStartup();
-            };
+            startHidden = automaticStartup && autoOpen.Checked && paths.Count > 0;
+            Shown += delegate { InitializeStartup(); };
             FormClosing += delegate(object sender, FormClosingEventArgs e)
             {
                 if (busy) { e.Cancel = true; return; }
                 if (dirty && !Persist()) e.Cancel = true;
             };
-            if (checkForUpdates) Shown += async delegate
-            {
-                await CheckForUpdates();
-            };
             EnableFileDrop(this);
             ApplyLanguage();
             ResumeLayout(true);
+        }
+
+        protected override void SetVisibleCore(bool value)
+        {
+            if (value && !initialVisibilityHandled)
+            {
+                initialVisibilityHandled = true;
+                if (startHidden)
+                {
+                    // Application.Run requests Show once. Create only the hidden handle so
+                    // startup can run on the message loop without ever showing the form.
+                    if (!IsHandleCreated) CreateHandle();
+                    base.SetVisibleCore(false);
+                    EnsureTrayIcon();
+                    BeginInvoke(new Action(InitializeStartup));
+                    return;
+                }
+            }
+            base.SetVisibleCore(value);
+        }
+
+        async void InitializeStartup()
+        {
+            if (initializationStarted || IsDisposed || Disposing) return;
+            initializationStarted = true;
+            EnsureTrayIcon();
+            // Start the update check independently, as on a normal visible startup.
+            Task updateCheck = checkForUpdates ? CheckForUpdates() : Task.FromResult(0);
+            if (automaticStartup) await RunStartup();
+            await updateCheck;
         }
 
         void EnsureTrayIcon()
@@ -530,6 +645,52 @@ namespace QuickLauncher
             UiText.ApplyMenu(trayMenu);
             trayIcon = new NotifyIcon { Icon = Icon, Text = UiText.T("快捷启动器"), ContextMenuStrip = trayMenu, Visible = true };
             trayIcon.MouseClick += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ShowMainWindow(); };
+            RefreshTrayUpdateIndicator();
+        }
+
+        [DllImport("user32.dll")]
+        static extern bool DestroyIcon(IntPtr icon);
+
+        internal static Icon CreateUpdateTrayIcon(Icon original, int size)
+        {
+            using (var bitmap = new Bitmap(size, size))
+            using (var scaled = new Icon(original, new Size(size, size)))
+            {
+                using (Graphics graphics = Graphics.FromImage(bitmap))
+                {
+                    graphics.Clear(Color.Transparent);
+                    graphics.DrawIcon(scaled, new Rectangle(0, 0, size, size));
+                    graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                    float diameter = size * .34f, border = Math.Max(1f, size / 24f);
+                    var dot = new RectangleF(size - diameter - border, size - diameter - border, diameter, diameter);
+                    using (var fill = new SolidBrush(Color.FromArgb(48, 151, 255))) graphics.FillEllipse(fill, dot);
+                    using (var outline = new Pen(Color.FromArgb(30, 36, 43), border)) graphics.DrawEllipse(outline, dot);
+                }
+                IntPtr handle = bitmap.GetHicon();
+                try { using (var borrowed = Icon.FromHandle(handle)) return (Icon)borrowed.Clone(); }
+                finally { DestroyIcon(handle); }
+            }
+        }
+
+        internal string TrayToolTip
+        {
+            get
+            {
+                string text = UiText.T("快捷启动器");
+                if (availableUpdate != null) text += " · " + UiText.F("更新 v{0}", availableUpdate.Version.ToString(3));
+                return text.Length > 63 ? text.Substring(0, 63) : text;
+            }
+        }
+        void RefreshTrayUpdateIndicator()
+        {
+            if (availableUpdate != null && updateTrayIcon == null)
+                updateTrayIcon = CreateUpdateTrayIcon(Icon, Math.Max(32, SystemInformation.SmallIconSize.Width));
+            if (trayIcon != null)
+            {
+                trayIcon.Icon = availableUpdate == null ? Icon : updateTrayIcon;
+                trayIcon.Text = TrayToolTip;
+            }
+            if (availableUpdate == null && updateTrayIcon != null) { updateTrayIcon.Dispose(); updateTrayIcon = null; }
         }
 
         internal void ShowMainWindow()
@@ -549,6 +710,7 @@ namespace QuickLauncher
             {
                 Hide();
             }
+            else if (!IsDisposed && !Disposing) ShowMainWindow();
         }
 
         protected override void Dispose(bool disposing)
@@ -557,8 +719,10 @@ namespace QuickLauncher
             {
                 if (additionToast != null) { additionToast.Dispose(); additionToast = null; }
                 if (trayIcon != null) { trayIcon.Visible = false; trayIcon.Dispose(); trayIcon = null; }
+                if (updateTrayIcon != null) { updateTrayIcon.Dispose(); updateTrayIcon = null; }
                 if (trayMenu != null) { trayMenu.Dispose(); trayMenu = null; }
                 listMenu.Dispose();
+                planMenu.Dispose();
             }
             base.Dispose(disposing);
         }
@@ -604,6 +768,7 @@ namespace QuickLauncher
                 availableUpdate = update;
                 updateButton.Text = update == null ? UiText.T("有新版本") : UiText.F("更新 v{0}", update.Version.ToString(3));
                 updateButton.Visible = update != null;
+                RefreshTrayUpdateIndicator();
             }
             catch
             {
@@ -613,6 +778,9 @@ namespace QuickLauncher
         }
         async void OpenUpdate()
         {
+            if (availableUpdate == null || busy || installingUpdate) return;
+            using (var dialog = new UpdateDialog(availableUpdate, Font, Icon))
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
             await InstallUpdate();
         }
 
@@ -701,7 +869,9 @@ namespace QuickLauncher
                     duplicateNames.Add(Launcher.DisplayName(path));
                     continue;
                 }
-                paths.Add(path); added++;
+                paths.Add(path);
+                workspace.Current.SetDelay(path, 0);
+                added++;
                 addedNames.Add(Launcher.DisplayName(path));
             }
             if (added > 0) { dirty = true; Persist(); }
@@ -734,6 +904,7 @@ namespace QuickLauncher
                 return false;
             }
             paths.Add(website);
+            workspace.Current.SetDelay(website, 0);
             dirty = true;
             Persist();
             RefreshList();
@@ -756,7 +927,10 @@ namespace QuickLauncher
         {
             if (busy || list.SelectedIndices.Count == 0) return;
             var removedNames = list.SelectedIndices.Cast<int>().OrderBy(x => x).Select(index => Launcher.DisplayName(paths[index])).ToArray();
-            foreach (int index in list.SelectedIndices.Cast<int>().OrderByDescending(x => x)) paths.RemoveAt(index);
+            foreach (int index in list.SelectedIndices.Cast<int>().OrderByDescending(x => x))
+            {
+                workspace.Current.Forget(paths[index]); paths.RemoveAt(index);
+            }
             dirty = true; Persist(); RefreshList();
             ShowAdditionToast(UiText.F("移除 {0} 成功！", string.Join(UiText.English ? ", " : "、", removedNames)));
         }
@@ -764,16 +938,37 @@ namespace QuickLauncher
         {
             if (busy || paths.Count == 0) return;
             if (AppMessageBox.Show(this, UiText.T("清空启动列表？原文件不会被删除。"), Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            foreach (string path in paths) workspace.Current.Forget(path);
             paths.Clear(); dirty = true; Persist(); RefreshList();
         }
         bool Persist()
         {
-            try { Launcher.Save(config, paths, autoOpen.Checked, UiText.LanguageCode); dirty = false; return true; }
+            try { workspace.Save(config, autoOpen.Checked, UiText.LanguageCode); dirty = false; return true; }
             catch (Exception ex)
             {
                 AppMessageBox.Show(this, UiText.T("保存列表失败：") + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return false;
             }
+        }
+        internal void MoveItem(int source, int target)
+        {
+            if (busy || source < 0 || source >= paths.Count || target < 0 || target >= paths.Count || source == target) return;
+            if (!CanMovePlanRow(source, target))
+            {
+                int sourceDelay = workspace.Current.Delay(paths[source]), targetDelay = workspace.Current.Delay(paths[target]);
+                string reason = UiText.F(sourceDelay > targetDelay
+                    ? "该项目延迟 {0} 秒，高于目标项目的 {1} 秒，无法前移"
+                    : "两项延迟不同（{0} 秒 / {1} 秒），无法调整顺序", sourceDelay, targetDelay);
+                string hint = UiText.T(workspace.Advanced ? "请在当前高级界面设置延迟后重试" : "请前往高级界面设置延迟后重试");
+                SetStatus("{0} · {1}", reason, hint);
+                if (Visible) ShowAdditionToast(reason + "\n" + hint);
+                return;
+            }
+            string path = paths[source];
+            paths.RemoveAt(source); paths.Insert(target, path);
+            dirty = true; Persist(); RefreshList();
+            list.Items[target].Selected = true; list.Items[target].Focused = true;
+            if (list.IsHandleCreated) list.EnsureVisible(target);
         }
         void RefreshList()
         {
@@ -783,12 +978,16 @@ namespace QuickLauncher
                 bool exists = Launcher.Exists(path);
                 string type = Launcher.IsWebsite(path) ? "网站" : Directory.Exists(path) ? "文件夹" : Path.GetExtension(path).Equals(".lnk", StringComparison.OrdinalIgnoreCase) ? "快捷方式" : "文件";
                 var item = new ListViewItem(Launcher.DisplayName(path));
-                item.SubItems.Add(UiText.T(exists ? type : "已失效")); item.SubItems.Add(path); item.ToolTipText = path;
+                item.SubItems.Add(UiText.T(exists ? type : "已失效")); item.SubItems.Add(path);
+                item.SubItems.Add(workspace.Current.Delay(path).ToString());
+                item.ToolTipText = path + (workspace.Advanced ? "\n" + UiText.T("双击延迟列，或右键设置延迟；仅相同延迟可拖动排序。") : "");
                 item.ForeColor = exists ? Theme.Text : Color.FromArgb(240, 146, 146);
                 list.Items.Add(item);
             }
             list.EndUpdate();
-            openAll.Enabled = openExit.Enabled = !busy && paths.Count > 0;
+            openExit.Enabled = !busy && paths.Count > 0;
+            openAll.Enabled = launchCancellation != null || (!busy && paths.Count > 0);
+            openAll.Text = UiText.T(launchCancellation != null ? "取消启动" : "全部打开");
             if (paths.Count == 0) SetStatus("拖入文件，或点击“添加文件”“添加网站”开始。");
             else SetStatus("共 {0} 项 · {1}", paths.Count, UiText.T(dirty ? "尚未保存" : "已保存"));
         }
@@ -806,31 +1005,55 @@ namespace QuickLauncher
             if (busy || snapshot.Length == 0) return false;
             if (dirty && !Persist()) return false;
             busy = true; openAll.Enabled = openExit.Enabled = false;
+            launchCancellation = new System.Threading.CancellationTokenSource();
+            openAll.Text = UiText.T("取消启动"); openAll.Enabled = true;
+            int[] delays = snapshot.Select(workspace.Current.Delay).ToArray();
+            var clock = Stopwatch.StartNew();
             var errors = new List<string>();
             int skipped = 0;
+            int sent = 0;
+            bool cancelled = false;
             Action<string> opener = launch ?? Launcher.Open;
             try
             {
                 for (int i = 0; i < snapshot.Length; i++)
                 {
+                    launchCancellation.Token.ThrowIfCancellationRequested();
+                    if (delays[i] * 1000L > clock.ElapsedMilliseconds)
+                        SetStatus("等待延迟 {0} 秒的项目…", delays[i]);
+                    await LaunchTiming.WaitUntil(delays[i], () => clock.ElapsedMilliseconds,
+                        milliseconds => Task.Delay(milliseconds, launchCancellation.Token));
                     SetStatus("正在打开 {0} / {1}…", i + 1, snapshot.Length);
                     string path = snapshot[i];
                     try
                     {
                         if (await Task.Run(() => Launcher.IsRunningApplication(path))) { skipped++; continue; }
+                        launchCancellation.Token.ThrowIfCancellationRequested();
                         await Task.Run(() => opener(path));
+                        sent++;
                     }
+                    catch (OperationCanceledException) { throw; }
                     catch (Exception ex) { errors.Add(path + (UiText.English ? ": " : "：") + UiText.T(ex.Message)); }
                 }
             }
-            finally { busy = false; RefreshList(); }
+            catch (OperationCanceledException)
+            {
+                cancelled = true;
+            }
+            finally
+            {
+                busy = false; launchCancellation.Dispose(); launchCancellation = null;
+                openAll.Text = UiText.T("全部打开"); RefreshList();
+            }
             if (errors.Count > 0)
             {
+                ShowMainWindow();
                 if (showErrors) AppMessageBox.Show(this, UiText.T("以下项目未能打开，请检查路径、网址或默认应用：\n\n") + string.Join("\n", errors), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                SetStatus("已发出 {0} 个打开请求，跳过已运行 {1} 项，失败 {2} 项。", snapshot.Length - errors.Count - skipped, skipped, errors.Count);
+                SetStatus("已发出 {0} 个打开请求，跳过已运行 {1} 项，失败 {2} 项。", sent, skipped, errors.Count);
                 return false;
             }
-            SetStatus("已发出 {0} 个打开请求，跳过已运行 {1} 项。", snapshot.Length - skipped, skipped);
+            if (cancelled) { SetStatus("已取消尚未发出的启动请求。"); return false; }
+            SetStatus("已发出 {0} 个打开请求，跳过已运行 {1} 项。", sent, skipped);
             if (exit) Close();
             return true;
         }
@@ -838,6 +1061,12 @@ namespace QuickLauncher
 
     static class Program
     {
+        internal static MainForm CreateMainForm(string config, string[] args, bool checkForUpdates = true)
+        {
+            return new MainForm(config, checkForUpdates,
+                !args.Any(arg => string.Equals(arg, "--updated", StringComparison.OrdinalIgnoreCase)));
+        }
+
         [STAThread]
         static int Main(string[] args)
         {
@@ -845,6 +1074,7 @@ namespace QuickLauncher
                 Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            if (args.Length > 0 && args[0] == "--self-test-background") return LauncherTests.RunBackground();
             if (args.Length == 2 && args[0] == "--apply-update") return AutoUpdater.RunHelper(args[1]);
             if (args.Length > 0 && args[0] == "--self-test") return LauncherTests.Run();
             using (var updating = new SingleInstance(AutoUpdater.MutexName))
@@ -863,7 +1093,7 @@ namespace QuickLauncher
                 string config = Launcher.ConfigPath(AppDomain.CurrentDomain.BaseDirectory,
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     args.Any(arg => string.Equals(arg, "--portable", StringComparison.OrdinalIgnoreCase)));
-                Application.Run(new MainForm(config, true, !args.Contains("--updated")));
+                Application.Run(CreateMainForm(config, args));
             }
             return 0;
         }

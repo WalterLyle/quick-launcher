@@ -352,7 +352,7 @@ namespace QuickLauncher
                     list.Items[20].EnsureVisible(); Application.DoEvents();
                     int offset = list.PixelOffset;
                     button.PerformClick(); Application.DoEvents();
-                    Check(UiText.English && form.Text == "Quick Launcher" + versionSuffix && button.Text == "切换到中文", "切换英文未即时更新标题版本号或按钮");
+                    Check(UiText.English && form.Text == "Quick Launcher" + versionSuffix && button.Text == "切换回中文", "切换英文未即时更新标题版本号或按钮");
                     Check(list.Columns[0].Text == "Name" && list.Items[20].SubItems[1].Text == "Website"
                         && list.ContextMenuStrip.Items[0].Text == "Open selected items only", "英文列表标题、类型或菜单未翻译");
                     Check(tray.Text == "Quick Launcher" && tray.ContextMenuStrip.Items[0].Text == "Open editor"
@@ -518,6 +518,376 @@ namespace QuickLauncher
                 }
             }
         }
+        static Bitmap RenderPlanControl(Control control, float dpi, bool background)
+        {
+            var bitmap = new Bitmap(control.Width, control.Height);
+            bitmap.SetResolution(dpi, dpi);
+            using (Graphics graphics = Graphics.FromImage(bitmap))
+            {
+                graphics.SetClip(control.ClientRectangle);
+                control.GetType().GetMethod(background ? "OnPaintBackground" : "OnPaint",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(control,
+                    new object[] { new PaintEventArgs(graphics, control.ClientRectangle) });
+            }
+            return bitmap;
+        }
+        static Bitmap RenderDialogBody(Control control)
+        {
+            var bitmap = new Bitmap(Math.Max(1, control.Width), Math.Max(1, control.Height));
+            bitmap.SetResolution(control.DeviceDpi, control.DeviceDpi);
+            using (Graphics graphics = Graphics.FromImage(bitmap))
+            {
+                graphics.Clear(control.BackColor);
+                if (control is TextBox)
+                    TextRenderer.DrawText(graphics, control.Text, control.Font, control.ClientRectangle, control.ForeColor,
+                        TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.NoPadding);
+                else
+                {
+                    var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                    foreach (string paint in new[] { "OnPaintBackground", "OnPaint" })
+                        control.GetType().GetMethod(paint, flags).Invoke(control, new object[] { new PaintEventArgs(graphics, control.ClientRectangle) });
+                }
+                for (int index = control.Controls.Count - 1; index >= 0; index--)
+                {
+                    Control child = control.Controls[index];
+                    if (child.Width <= 0 || child.Height <= 0) continue;
+                    using (var childPixels = RenderDialogBody(child)) graphics.DrawImageUnscaled(childPixels, child.Left, child.Top);
+                }
+            }
+            return bitmap;
+        }
+        static Rectangle BoundsWithin(Control control, Control ancestor)
+        {
+            Point location = Point.Empty;
+            for (Control node = control; node != ancestor; node = node.Parent) location.Offset(node.Location);
+            return new Rectangle(location, control.Size);
+        }
+        static void CheckMainButtonAlignment(MainForm form, Control body)
+        {
+            Control leftTop = form.Controls.Find("AddFilesButton", true)[0];
+            Control leftBottom = form.Controls.Find("LanguageSwitchButton", true)[0];
+            Control rightTop = form.Controls.Find("ClearListButton", true)[0];
+            Control rightBottom = form.Controls.Find("OpenAllAndExitButton", true)[0];
+            Check(BoundsWithin(leftTop, body).Left == BoundsWithin(leftBottom, body).Left, "左侧按钮没有共用同一条边线");
+            Check(BoundsWithin(rightTop, body).Right == BoundsWithin(rightBottom, body).Right, "右侧按钮没有共用同一条边线");
+        }
+        static void CheckPlansInBackground(string session)
+        {
+            // Render directly into memory: no native window or visible desktop UI is created.
+            foreach (float dpi in new[] { 96f, 144f, 192f })
+            foreach (int selected in new[] { 0, 1 })
+            {
+                float scale = dpi / 96f;
+                int tabWidth = (int)(100 * scale), tabHeight = (int)(36 * scale), gap = (int)(4 * scale);
+                using (var parent = new Panel { BackColor = Theme.Main })
+                using (var firstTab = new PlanTabButton { Text = "方案 1", Selected = selected == 0, Size = new Size(tabWidth, tabHeight), Font = Theme.UiFont(10.5f) })
+                using (var secondTab = new PlanTabButton { Text = "方案 2", Selected = selected == 1, Size = new Size(tabWidth, tabHeight), Font = Theme.UiFont(10.5f) })
+                using (var card = new RoundedPanel { HideTopBorder = true, Size = new Size((int)(300 * scale), (int)(90 * scale)) })
+                using (var pixels = new Bitmap(card.Width, tabHeight + card.Height))
+                {
+                    parent.Controls.Add(firstTab); parent.Controls.Add(secondTab); parent.Controls.Add(card);
+                    PlanTabButton hovered = selected == 0 ? secondTab : firstTab;
+                    typeof(PlanTabButton).GetMethod("OnMouseEnter", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                        .Invoke(hovered, new object[] { EventArgs.Empty });
+                    pixels.SetResolution(dpi, dpi);
+                    using (var firstPixels = RenderPlanControl(firstTab, dpi, false))
+                    using (var secondPixels = RenderPlanControl(secondTab, dpi, false))
+                    using (var cardPixels = RenderPlanControl(card, dpi, true))
+                    using (Graphics graphics = Graphics.FromImage(pixels))
+                    {
+                        graphics.Clear(Theme.Main);
+                        graphics.DrawImageUnscaled(firstPixels, 0, 0);
+                        graphics.DrawImageUnscaled(secondPixels, tabWidth + gap, 0);
+                        graphics.DrawImageUnscaled(cardPixels, 0, tabHeight);
+                    }
+                    int center = selected * (tabWidth + gap) + tabWidth / 2;
+                    for (int y = tabHeight - 3; y <= tabHeight + 3; y++)
+                    for (int x = center - tabWidth / 3; x <= center + tabWidth / 3; x++)
+                        Check(pixels.GetPixel(x, y).ToArgb() == Theme.Surface.ToArgb(), "方案与页面之间仍有接缝：" + dpi);
+                    // Check the whole page top, including the area below the hovered, unselected tab.
+                    for (int x = (int)(3 * scale); x < card.Width - (int)(3 * scale); x++)
+                        Check(pixels.GetPixel(x, tabHeight).ToArgb() == Theme.Surface.ToArgb(), "页面顶部出现横条或描边：" + dpi);
+                    pixels.Save(Path.Combine(Path.GetDirectoryName(session), "plan-join-" + (int)dpi + "-selected" + (selected + 1) + ".png"));
+                    Check(!firstTab.IsHandleCreated && !secondTab.IsHandleCreated && !card.IsHandleCreated, "接缝绘制测试创建了窗口");
+                }
+            }
+            string config = Path.Combine(session, "plans.xml");
+            string first = "https://example.com/first", second = "https://example.com/second", third = "https://example.com/third";
+            Launcher.Save(config, new[] { first, second }, true, "en");
+            var migrated = LaunchWorkspace.Load(config);
+            Check(migrated.Plans.Count == 1 && migrated.Selected == 0 && !migrated.Advanced
+                && migrated.Current.Paths.SequenceEqual(new[] { first, second }) && migrated.Current.Delay(first) == 0,
+                "旧列表迁移改变项目、顺序或默认延迟");
+            var batch = new LaunchPlan(); batch.Paths.AddRange(new[] { first, second, third });
+            batch.SetDelay(third, 10); batch.SetDelays(new[] { first, third }, 20);
+            Check(batch.Paths.SequenceEqual(new[] { second, first, third }), "批量修改延迟改变了同组原有顺序");
+            string shortcut = Path.Combine(session, "renamed-matlab.lnk");
+            object shell = null, link = null;
+            try
+            {
+                Type type = Type.GetTypeFromProgID("WScript.Shell");
+                shell = Activator.CreateInstance(type);
+                link = type.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { shortcut });
+                link.GetType().InvokeMember("TargetPath", System.Reflection.BindingFlags.SetProperty, null, link, new object[] { @"C:\MATLAB\bin\matlab.exe" });
+                link.GetType().InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, link, null);
+            }
+            finally
+            {
+                if (link != null) Marshal.FinalReleaseComObject(link);
+                if (shell != null) Marshal.FinalReleaseComObject(shell);
+            }
+            using (var form = new MainForm(config, false, false))
+            {
+                form.SetAdvanced(true); form.AddPlan(); form.AddWebsite(third); form.AddWebsite(second); form.AddWebsite(first);
+                form.SetItemDelay(second, 10); form.SetItemDelay(third, 10);
+                Check(Launcher.Load(config).SequenceEqual(new[] { first, third, second }), "延迟排序不稳定或旧版读取当前方案失败");
+                Check(!form.CanMovePlanRow(0, 1) && form.CanMovePlanRow(1, 2), "跨延迟拖动未被禁止");
+                form.MoveItem(0, 2);
+                Check(Launcher.Load(config).SequenceEqual(new[] { first, third, second }), "跨组拖动改变了列表");
+                form.MoveItem(2, 0);
+                Check(Launcher.Load(config).SequenceEqual(new[] { first, third, second }), "高延迟项目被移到了低延迟项目前方");
+                var conflictStatus = (Label)typeof(MainForm).GetField("status", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(form);
+                Check(conflictStatus.Text.Contains("10") && conflictStatus.Text.Contains("0")
+                    && conflictStatus.Text.Contains(UiText.T("请在当前高级界面设置延迟后重试")), "跨延迟拖动后没有说明延迟冲突及处理方法");
+                form.MoveItem(2, 1);
+                Check(Launcher.Load(config).SequenceEqual(new[] { first, second, third }), "相同延迟拖动顺序错误");
+                form.SetAdvanced(false);
+                form.MoveItem(2, 0);
+                Check(conflictStatus.Text.Contains(UiText.T("请前往高级界面设置延迟后重试")), "简约界面没有引导前往高级界面修改延迟");
+                var saved = LaunchWorkspace.Load(config);
+                Check(saved.Selected == 1 && !saved.Advanced && saved.Current.Delay(second) == 10
+                    && saved.Plans[0].Paths.SequenceEqual(new[] { first, second }), "切换普通界面丢失方案或延迟");
+                Check(Launcher.LoadAutoOpen(config) && Launcher.LoadLanguage(config) == "en", "保存方案丢失旧版设置");
+                form.SelectPlan(0);
+                Check(Launcher.Load(config).SequenceEqual(new[] { first, second }), "点击标签未切换当前启动列表");
+                Check(!form.Visible && !form.IsHandleCreated, "方案测试创建了窗口");
+            }
+            using (var restored = new MainForm(config, false, false))
+            {
+                restored.SelectPlan(1);
+                Check(Launcher.Load(config).SequenceEqual(new[] { first, second, third }), "重启后方案未恢复");
+                restored.AddWebsite("https://example.com/fourth");
+                Check(Launcher.Load(config)[1] == "https://example.com/fourth", "新增零延迟项目未自动排到前方");
+                restored.SetAdvanced(true);
+                for (int index = 0; index < 12; index++) restored.AddPlan();
+                restored.PerformLayout();
+                var tabs = restored.Controls.Find("PlanTabs", true)[0];
+                var plus = restored.Controls.Find("AddPlanButton", true)[0];
+                Control lastTab = tabs.Controls[tabs.Controls.Count - 2];
+                Check(plus.Parent == tabs && plus.Left >= lastTab.Right && plus.Left - lastTab.Right <= 10,
+                    "新增方案按钮没有紧跟最后一个方案标签");
+                Control listHeader = restored.Controls.Find("ItemsHeader", true)[0];
+                Control card = listHeader.Parent;
+                Check(tabs.Parent.Parent == card.Parent && tabs.Parent != card && tabs.Parent.Bottom == card.Top,
+                    "方案标签没有在列表面板外侧紧贴上方");
+                Control language = restored.Controls.Find("LanguageSwitchButton", true)[0];
+                Control advanced = restored.Controls.Find("AdvancedViewButton", true)[0];
+                Check(language.Right < advanced.Left && advanced.Left - language.Right <= Math.Ceiling(10 * language.DeviceDpi / 96f) + 1,
+                    "高级界面切换按钮没有在语言按钮右侧保持统一间距");
+                Check(!restored.Visible && !restored.IsHandleCreated, "多方案布局测试创建了窗口");
+            }
+            string matlabFile = Path.Combine(session, "matlab.exe");
+            File.WriteAllText(matlabFile, "test fixture; never execute");
+            string matlabConfig = Path.Combine(session, "matlab-plan.xml");
+            using (var matlabForm = new MainForm(matlabConfig, false, false))
+            {
+                matlabForm.AddPaths(new[] { matlabFile, shortcut });
+                var matlabPlan = LaunchWorkspace.Load(matlabConfig).Current;
+                Check(matlabPlan.Delay(matlabFile) == 0 && matlabPlan.Delay(shortcut) == 0, "新添加程序和快捷方式未统一默认零延迟");
+                matlabForm.SetItemDelay(matlabFile, 10);
+                Check(LaunchWorkspace.Load(matlabConfig).Current.Delay(matlabFile) == 10, "手动设置的延迟未保存");
+            }
+            using (var restoredDelayForm = new MainForm(matlabConfig, false, false))
+            {
+                restoredDelayForm.AddPaths(new[] { matlabFile, shortcut });
+                var restoredPlan = LaunchWorkspace.Load(matlabConfig).Current;
+                Check(restoredPlan.Delay(matlabFile) == 10 && restoredPlan.Delay(shortcut) == 0, "重新加载或重复添加覆盖了已有延迟");
+                Check(!restoredDelayForm.Visible && !restoredDelayForm.IsHandleCreated, "默认延迟测试创建了窗口");
+            }
+            long elapsed = 2500;
+            string managementConfig = Path.Combine(session, "plan-management.xml");
+            string originalFile = Path.Combine(session, "keep-original.txt");
+            File.WriteAllText(originalFile, "keep");
+            using (var manager = new MainForm(managementConfig, false, false))
+            {
+                manager.AddPaths(new[] { originalFile });
+                Check(manager.RenamePlan(0, "开发工具"), "方案改名失败");
+                manager.AddPlan(); manager.AddWebsite(second); manager.SetItemDelay(second, 10);
+                Check(manager.RenamePlan(1, "写作"), "第二方案改名失败");
+                Check(!manager.RenamePlan(1, "  ") && !manager.RenamePlan(1, "开发工具") && !manager.RenamePlan(1, new string('x', 41)), "方案名称校验失败");
+                manager.AddPlan(); manager.RenamePlan(2, "娱乐");
+                Control clickedTab = manager.Controls.Find("PlanTab2", true)[0];
+                var mouseFlags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                typeof(Control).GetMethod("OnClick", mouseFlags).Invoke(clickedTab, new object[] { EventArgs.Empty });
+                typeof(Control).GetMethod("OnMouseClick", mouseFlags).Invoke(clickedTab,
+                    new object[] { new MouseEventArgs(MouseButtons.Right, 1, 10, 10, 0) });
+                Check(LaunchWorkspace.Load(managementConfig).Selected == 2, "右键点击其他方案切换了当前方案");
+                typeof(Control).GetMethod("OnMouseClick", mouseFlags).Invoke(clickedTab,
+                    new object[] { new MouseEventArgs(MouseButtons.Left, 1, 10, 10, 0) });
+                Check(LaunchWorkspace.Load(managementConfig).Selected == 1, "左键点击没有切换方案");
+                Check(object.ReferenceEquals(clickedTab, manager.Controls.Find("PlanTab2", true)[0]), "首次点击销毁标签，导致无法双击改名");
+                manager.DeletePlan(0);
+                var afterDelete = LaunchWorkspace.Load(managementConfig);
+                Check(afterDelete.Plans.Count == 2 && afterDelete.Selected == 0 && afterDelete.Current.Name == "写作"
+                    && afterDelete.Current.Paths.SequenceEqual(new[] { second }) && afterDelete.Current.Delay(second) == 10,
+                    "删除前方方案改变了当前方案或延迟数据");
+                Check(File.Exists(originalFile), "删除方案移除了原文件");
+                manager.DeletePlan(0);
+                Check(LaunchWorkspace.Load(managementConfig).Current.Name == "娱乐", "删除当前方案没有切换至相邻方案");
+                manager.DeletePlan(0);
+                var empty = LaunchWorkspace.Load(managementConfig);
+                Check(empty.Plans.Count == 1 && empty.Selected == 0 && empty.Current.Paths.Count == 0, "删除最后方案后未保留空白方案");
+                manager.AddPlan();
+                Check(LaunchWorkspace.Load(managementConfig).Current.Number == 2, "删除后新增方案编号错误");
+                Check(!manager.Visible && !manager.IsHandleCreated, "方案管理测试创建了窗口");
+            }
+            using (var restoredManager = new MainForm(managementConfig, false, false))
+            {
+                Check(restoredManager.RenamePlan(1, "重启后改名"), "重启后无法改名");
+                Check(LaunchWorkspace.Load(managementConfig).Current.Name == "重启后改名", "方案名称未保存");
+            }
+            int parsed;
+            foreach (string invalid in new[] { "", "-1", "+1", "1.5", "86401", "999999999999", "abc" })
+                Check(!DelayDialog.TrySeconds(invalid, out parsed), "延迟输入错误地接受了：" + invalid);
+            Check(DelayDialog.TrySeconds(" 86400 ", out parsed) && parsed == 86400 && DelayDialog.TrySeconds("0", out parsed), "延迟输入拒绝了有效边界值");
+            using (var dialog = new DelayDialog(Theme.UiFont(10.5f), null, 10))
+            {
+                var input = (TextBox)dialog.Controls.Find("DelaySecondsInput", true)[0];
+                var save = (Button)dialog.Controls.Find("SaveDelayButton", true)[0];
+                input.Text = "-1"; Check(!save.Enabled, "无效延迟仍允许保存");
+                foreach (string large in new[] { "86401", "99999999", "9999999999999999999999", "00099999999" })
+                {
+                    input.Text = large;
+                    Check(input.Text == "86400" && dialog.Seconds == 86400 && save.Enabled, "超上限延迟没有自动设为 86400：" + large);
+                }
+                input.Text = "0"; Check(save.Enabled && dialog.Seconds == 0, "上限修正后无法编辑为零");
+                input.Text = "30"; Check(save.Enabled && dialog.Seconds == 30, "延迟输入未恢复保存状态");
+                dialog.PerformLayout();
+                var body = (Control)typeof(RoundedForm).GetField("Body", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(dialog);
+                using (var preview = RenderDialogBody(body))
+                    preview.Save(Path.Combine(Path.GetDirectoryName(session), "delay-dialog-preview.png"));
+                Check(!dialog.Visible && !dialog.IsHandleCreated, "延迟预览测试创建了窗口");
+            }
+            using (var mainPreview = new MainForm(Path.Combine(session, "main-layout-preview.xml"), false, false))
+            {
+                mainPreview.SetAdvanced(true); mainPreview.PerformLayout();
+                var body = (Control)typeof(RoundedForm).GetField("Body", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(mainPreview);
+                CheckMainButtonAlignment(mainPreview, body);
+                using (var preview = RenderDialogBody(body))
+                    preview.Save(Path.Combine(Path.GetDirectoryName(session), "main-layout-preview.png"));
+                mainPreview.ClientSize = mainPreview.MinimumSize;
+                foreach (bool english in new[] { false, true })
+                {
+                    UiText.SetLanguage(english);
+                    typeof(MainForm).GetMethod("ApplyLanguage", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                        .Invoke(mainPreview, null);
+                    mainPreview.PerformLayout();
+                    CheckMainButtonAlignment(mainPreview, body);
+                    var option = (ClearCheckBox)mainPreview.Controls.Find("AutoOpenCheckBox", true)[0];
+                    int textWidth = Math.Max(1, option.Width - (int)(27 * option.DeviceDpi / 96f));
+                    Size needed = TextRenderer.MeasureText(option.Text, option.Font, new Size(textWidth, int.MaxValue), TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
+                    Check(needed.Height <= option.Height, "最小窗口截断启动选项文字：" + (english ? "en" : "zh"));
+                    using (var preview = RenderDialogBody(body))
+                        preview.Save(Path.Combine(Path.GetDirectoryName(session), "main-layout-minimum-" + (english ? "en" : "zh") + ".png"));
+                }
+                UiText.SetLanguage(false);
+                Check(!mainPreview.Visible && !mainPreview.IsHandleCreated, "主界面离屏预览创建了窗口");
+            }
+            var waits = new System.Collections.Generic.List<int>();
+            Func<int, Task> wait = milliseconds => { waits.Add(milliseconds); elapsed += milliseconds; return Task.FromResult(0); };
+            LaunchTiming.WaitUntil(10, () => elapsed, wait).GetAwaiter().GetResult();
+            LaunchTiming.WaitUntil(10, () => elapsed, wait).GetAwaiter().GetResult();
+            elapsed += 4000;
+            LaunchTiming.WaitUntil(12, () => elapsed, wait).GetAwaiter().GetResult();
+            LaunchTiming.WaitUntil(15, () => elapsed, wait).GetAwaiter().GetResult();
+            Check(waits.SequenceEqual(new[] { 7500, 1000 }), "延迟被累加、同延迟重复等待或过期项目再次等待");
+
+            // No handles, message loop, real apps or real timing sleeps are needed for these launch checks.
+            var previousContext = System.Threading.SynchronizationContext.Current;
+            System.Threading.SynchronizationContext.SetSynchronizationContext(null);
+            try
+            {
+                string launchConfig = Path.Combine(session, "launch-plans.xml");
+                using (var form = new MainForm(launchConfig, false, false))
+                {
+                    form.AddWebsite(first); form.AddWebsite(second);
+                    form.AddPlan(); form.AddWebsite(third); form.AddWebsite(first);
+                    var launched = new System.Collections.Generic.List<string>();
+                    // Constructing WinForms controls can install a UI context even without showing a window.
+                    System.Threading.SynchronizationContext.SetSynchronizationContext(null);
+                    Check(form.OpenItems(false, path => launched.Add(path), false).GetAwaiter().GetResult()
+                        && launched.SequenceEqual(new[] { third, first }), "启动未使用当前方案或同延迟顺序错误");
+                    launched.Clear();
+                    form.SetItemDelay(third, 30); form.SetItemDelay(first, 30);
+                    Task<bool> pending = form.OpenItems(false, path => launched.Add(path), false);
+                    var cancellation = (System.Threading.CancellationTokenSource)typeof(MainForm).GetField("launchCancellation",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(form);
+                    cancellation.Cancel();
+                    Check(!pending.GetAwaiter().GetResult() && launched.Count == 0, "取消后仍发出了延迟启动请求");
+                    Check(!form.Visible && !form.IsHandleCreated, "启动测试创建了窗口");
+                }
+            }
+            finally { System.Threading.SynchronizationContext.SetSynchronizationContext(previousContext); }
+            UiText.SetLanguage(false);
+        }
+
+        // This entry point must never show a form, create a visible tray icon, or launch another process.
+        public static int RunBackground()
+        {
+            string work = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "tests", "work"));
+            Directory.CreateDirectory(work);
+            string report = Path.Combine(work, "background-result.txt");
+            string session = Path.Combine(work, "background-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(session);
+            try
+            {
+                CheckPlansInBackground(session);
+                var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                var badgeField = typeof(MainForm).GetField("updateTrayIcon", flags);
+                var trayField = typeof(MainForm).GetField("trayIcon", flags);
+                using (var form = new MainForm(Path.Combine(session, "test-config.xml"), false, false))
+                {
+                    Check(badgeField.GetValue(form) == null, "无更新时出现徽标");
+                    Check(!form.TrayToolTip.Contains("2.0.0"), "初始状态出现更新提示");
+                    var update = new ReleaseUpdate(new Version(2, 0, 0), "v2.0.0");
+                    form.CheckForUpdates(() => Task.FromResult(update)).GetAwaiter().GetResult();
+                    var badge = (Icon)badgeField.GetValue(form);
+                    Check(badge != null && form.TrayToolTip.Contains("2.0.0"), "发现更新后未生成托盘徽标或版本提示");
+                    foreach (int size in new[] { 16, 20, 24, 32, 48, 64 })
+                    using (var icon = MainForm.CreateUpdateTrayIcon(form.Icon, size))
+                    using (var bitmap = icon.ToBitmap())
+                    {
+                        Color center = bitmap.GetPixel((int)(size * .77), (int)(size * .77));
+                        Check(center.B > 220 && center.R < 90 && center.A > 200, "托盘蓝色圆点绘制失败：" + size);
+                        Check(bitmap.GetPixel(0, 0).A == 0, "托盘图标丢失透明背景");
+                        bitmap.Save(Path.Combine(work, "tray-update-" + size + ".png"));
+                    }
+                    form.CheckForUpdates(delegate { throw new IOException("模拟离线"); }).GetAwaiter().GetResult();
+                    Check(object.ReferenceEquals(badge, badgeField.GetValue(form)) && form.TrayToolTip.Contains("2.0.0"), "断网后丢失已发现的更新提示");
+                    UiText.SetLanguage(true);
+                    Check(form.TrayToolTip.Contains("Update v2.0.0"), "英文托盘更新提示错误");
+                    UiText.SetLanguage(false);
+                    form.CheckForUpdates(() => Task.FromResult<ReleaseUpdate>(null)).GetAwaiter().GetResult();
+                    Check(badgeField.GetValue(form) == null && !form.TrayToolTip.Contains("2.0.0"), "无更新时未清除徽标");
+                    for (int i = 0; i < 20; i++)
+                    {
+                        form.CheckForUpdates(() => Task.FromResult(update)).GetAwaiter().GetResult();
+                        form.CheckForUpdates(() => Task.FromResult<ReleaseUpdate>(null)).GetAwaiter().GetResult();
+                    }
+                    Check(!form.Visible && !form.IsHandleCreated && trayField.GetValue(form) == null, "无窗口测试创建了窗口或托盘图标");
+                    form.CheckForUpdates(() => Task.FromResult(update)).GetAwaiter().GetResult();
+                    form.Dispose();
+                    Check(badgeField.GetValue(form) == null, "退出时未释放托盘徽标");
+                }
+                File.WriteAllText(report, "PASS: 无窗口验证；旧列表迁移、多方案保存与恢复、方案改名与删除、原文件保留、延迟输入校验与离屏预览、当前方案启动、延迟稳定排序、同组拖拽、程序与快捷方式统一默认零延迟及已有延迟保留、绝对延迟计时；托盘蓝色更新圆点、多尺寸与透明背景、版本提示、中英文、离线保留、无更新清除、重复切换及退出资源释放。\r\n");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                File.WriteAllText(report, "FAIL: " + ex + "\r\n");
+                return 1;
+            }
+        }
         public static int Run()
         {
             string work = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "tests", "work"));
@@ -527,6 +897,7 @@ namespace QuickLauncher
             Directory.CreateDirectory(session);
             try
             {
+                Check(RunBackground() == 0, "无窗口托盘更新测试失败，请查看 background-result.txt");
                 Check(Theme.FontName.IndexOf("Smiley", StringComparison.OrdinalIgnoreCase) >= 0 || Theme.FontName.Contains("得意"), "未加载内置得意黑字体");
                 CheckListHover(work);
                 CheckMenuHitTargets(work);
@@ -614,6 +985,52 @@ namespace QuickLauncher
                 string autoTarget = "https://example.com/startup";
                 Launcher.Save(autoConfig, new[] { autoTarget }, true);
                 Check(Launcher.LoadAutoOpen(autoConfig), "自动打开设置未保存");
+                string hiddenConfig = Path.Combine(session, "hidden-startup.xml");
+                // The launcher itself is skipped, so this exercises the real startup
+                // message loop without opening any external application.
+                Launcher.Save(hiddenConfig, new[] { Application.ExecutablePath }, true);
+                using (var hiddenForm = new MainForm(hiddenConfig, false))
+                using (var startupTimer = new System.Windows.Forms.Timer { Interval = 20 })
+                {
+                    int visibleEvents = 0, shownEvents = 0;
+                    hiddenForm.VisibleChanged += delegate { if (hiddenForm.Visible) visibleEvents++; };
+                    hiddenForm.Shown += delegate { shownEvents++; };
+                    var hiddenStartupTimeout = Stopwatch.StartNew();
+                    Exception startupError = null;
+                    startupTimer.Tick += delegate
+                    {
+                        try
+                        {
+                            var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                            bool handled = (bool)typeof(MainForm).GetField("startupHandled", flags).GetValue(hiddenForm);
+                            bool busy = (bool)typeof(MainForm).GetField("busy", flags).GetValue(hiddenForm);
+                            if ((!handled || busy) && hiddenStartupTimeout.ElapsedMilliseconds < 5000) return;
+                            startupTimer.Stop();
+                            Check(handled && !busy, "隐藏启动未完成自动打开");
+                            var tray = (NotifyIcon)typeof(MainForm).GetField("trayIcon", flags).GetValue(hiddenForm);
+                            Check(!hiddenForm.Visible && visibleEvents == 0 && shownEvents == 0 && tray.Visible,
+                                "自动启动曾显示窗口或未保留托盘图标");
+                            Check(hiddenForm.OwnedForms.All(window => !window.Visible), "隐藏启动显示了圆角装饰窗口");
+                            tray.ContextMenuStrip.Items[0].PerformClick();
+                            Application.DoEvents();
+                            Check(hiddenForm.Visible && hiddenForm.ShowInTaskbar && shownEvents == 1, "隐藏启动后无法从托盘打开窗口");
+                        }
+                        catch (Exception ex) { startupError = ex; }
+                        startupTimer.Stop();
+                        hiddenForm.Close();
+                    };
+                    startupTimer.Start();
+                    Application.Run(hiddenForm);
+                    if (startupError != null) throw startupError;
+                }
+                Launcher.Save(hiddenConfig, new[] { autoTarget }, true);
+                using (var hiddenFailure = new MainForm(hiddenConfig, false))
+                {
+                    hiddenFailure.Show();
+                    Check(!hiddenFailure.Visible, "自动启动首次 Show 未被抑制");
+                    Wait(hiddenFailure.RunStartup(delegate { throw new IOException("模拟隐藏启动失败"); }, false));
+                    Check(hiddenFailure.Visible, "隐藏启动失败后未显示编辑窗口");
+                }
                 using (var autoForm = new MainForm(autoConfig, false, false))
                 {
                     autoForm.Opacity = 0;
@@ -715,6 +1132,13 @@ namespace QuickLauncher
                 var currentVersion = new Version(1, 0, 1, 0);
                 ReleaseUpdate available = UpdateChecker.Parse(releaseJson, currentVersion);
                 Check(available != null && available.DownloadUrl == "https://github.com/WalterLyle/quick-launcher/releases/tag/v1.1.0", "更新版本或下载页面解析失败");
+                string releaseNotes = "## 修复\n- 启动时不再闪现窗口。\n- 更新重启不重复打开项目。";
+                var releaseWithNotes = UpdateChecker.Parse(releaseJson.Replace("\"draft\":false", "\"body\":"
+                    + new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(releaseNotes) + ",\"draft\":false"), currentVersion);
+                Check(releaseWithNotes != null && releaseWithNotes.Notes == releaseNotes, "GitHub Release 更新内容未保留");
+                Check(available.Notes == "", "缺失更新内容时未使用空文本");
+                var invalidBody = UpdateChecker.Parse(releaseJson.Replace("\"draft\":false", "\"body\":42,\"draft\":false"), currentVersion);
+                Check(invalidBody != null && invalidBody.Notes == "", "异常更新内容影响版本检查");
                 Check(UpdateChecker.ParseLatestLink(available.DownloadUrl, currentVersion) != null, "版本页面备用检查失败");
                 Check(UpdateChecker.ParseLatestLink("https://example.com/releases/tag/v9.0.0", currentVersion) == null, "接受了其他网站的版本链接");
                 Check(UpdateChecker.ParseLatestLink("https://github.com/WalterLyle/quick-launcher/releases/tag/v1.0.1", currentVersion) == null, "备用检查误报相同版本");
@@ -737,6 +1161,52 @@ namespace QuickLauncher
                     Check(!updateButton.Visible, "未发现更新时按钮未隐藏");
                     Wait(updateForm.CheckForUpdates(() => Task.FromResult(available)));
                     Check(updateButton.Visible && updateButton.Text.Contains("1.1.0"), "发现新版本后按钮未显示");
+                    Wait(updateForm.CheckForUpdates(() => Task.FromResult(releaseWithNotes)));
+                    using (var dialogTimer = new System.Windows.Forms.Timer { Interval = 20 })
+                    {
+                        Exception dialogError = null;
+                        bool inspectedDialog = false;
+                        dialogTimer.Tick += delegate
+                        {
+                            dialogTimer.Stop();
+                            var dialog = Application.OpenForms.OfType<UpdateDialog>().FirstOrDefault();
+                            try
+                            {
+                                Check(dialog != null, "点击更新按钮未显示更新内容窗口");
+                                var notesBox = (TextBox)dialog.Controls.Find("ReleaseNotes", true)[0];
+                                Check(notesBox.ReadOnly && notesBox.Multiline && notesBox.ScrollBars == ScrollBars.Vertical
+                                    && notesBox.Text.Replace("\r\n", "\n") == releaseNotes, "更新内容未正确显示或无法滚动阅读");
+                                inspectedDialog = true;
+                                using (var preview = new Bitmap(dialog.Width, dialog.Height))
+                                {
+                                    dialog.DrawToBitmap(preview, new Rectangle(Point.Empty, preview.Size));
+                                    preview.Save(Path.Combine(work, "release-notes-preview.png"));
+                                }
+                            }
+                            catch (Exception ex) { dialogError = ex; }
+                            finally { if (dialog != null) ((Button)dialog.Controls.Find("LaterUpdateButton", true)[0]).PerformClick(); }
+                        };
+                        dialogTimer.Start();
+                        updateButton.PerformClick();
+                        if (dialogError != null) throw dialogError;
+                        Check(inspectedDialog && !updateForm.IsDisposed && updateButton.Enabled, "稍后再说触发了更新或关闭了主窗口");
+                    }
+                    using (var emptyNotesDialog = new UpdateDialog(available, updateForm.Font, updateForm.Icon))
+                    {
+                        Check(((TextBox)emptyNotesDialog.Controls.Find("ReleaseNotes", true)[0]).Text ==
+                            UiText.T("暂未提供更新内容，可在 GitHub 查看此版本的发布页面。"), "缺少更新内容时未显示说明");
+                    }
+                    UiText.SetLanguage(true);
+                    using (var englishDialog = new UpdateDialog(releaseWithNotes, updateForm.Font, updateForm.Icon))
+                    using (var installTimer = new System.Windows.Forms.Timer { Interval = 20 })
+                    {
+                        Check(englishDialog.Text == "What's new" && ((Button)englishDialog.Controls.Find("InstallUpdateButton", true)[0]).Text == "Update now",
+                            "更新内容窗口未支持英文");
+                        installTimer.Tick += delegate { installTimer.Stop(); ((Button)englishDialog.Controls.Find("InstallUpdateButton", true)[0]).PerformClick(); };
+                        installTimer.Start();
+                        Check(englishDialog.ShowDialog(updateForm) == DialogResult.OK, "立即更新未确认更新操作");
+                    }
+                    UiText.SetLanguage(false);
                     Wait(updateForm.CheckForUpdates(delegate { throw new System.Net.WebException("offline"); }));
                     Check(updateButton.Visible, "检查失败丢失已知更新");
                     updateForm.ClientSize = new Size(720, 500);
@@ -862,6 +1332,55 @@ namespace QuickLauncher
                     Check(!Wait(form.OpenItems(true, delegate(string p) { throw new Exception("Empty list launched"); }, false)), "空列表行为错误");
                     form.AddPaths(new[] { first, first.ToUpperInvariant(), second, session, Path.Combine(session, "missing") });
                     Check(Launcher.Load(Path.Combine(session, "form.xml")).Count == 3, "添加、去重或过滤失败");
+                    var reorderList = (DarkListView)form.Controls.Find("ItemsList", true)[0];
+                    int rowHeight = reorderList.PixelRowHeight;
+                    SendMessage(reorderList.Handle, 0x2A3, IntPtr.Zero, IntPtr.Zero);
+                    using (var normal = new Bitmap(reorderList.Width, reorderList.Height))
+                    using (var hover = new Bitmap(reorderList.Width, reorderList.Height))
+                    {
+                        reorderList.DrawToBitmap(normal, new Rectangle(Point.Empty, normal.Size));
+                        SendMessage(reorderList.Handle, 0x200, IntPtr.Zero, new IntPtr((rowHeight / 2 << 16) | 30));
+                        reorderList.DrawToBitmap(hover, new Rectangle(Point.Empty, hover.Size));
+                        Check(hover.GetPixel(2, 2).R > normal.GetPixel(2, 2).R, "悬停行未发亮");
+                        int normalTop = rowHeight, hoverTop = rowHeight;
+                        for (int y = 0; y < rowHeight; y++)
+                            for (int x = 10; x < Math.Min(180, normal.Width); x++)
+                            {
+                                if (normal.GetPixel(x, y).R > 200) normalTop = Math.Min(normalTop, y);
+                                if (hover.GetPixel(x, y).R > 200) hoverTop = Math.Min(hoverTop, y);
+                            }
+                        Check(hoverTop < normalTop && normalTop < rowHeight, "悬停文字未上移");
+                        hover.Save(Path.Combine(work, "row-hover-preview.png"));
+                        SendMessage(reorderList.Handle, 0x2A3, IntPtr.Zero, IntPtr.Zero);
+                        reorderList.DrawToBitmap(hover, new Rectangle(Point.Empty, hover.Size));
+                        CheckSamePixels(normal, hover, "离开列表后悬停效果未恢复");
+                    }
+                    SendMessage(reorderList.Handle, 0x201, new IntPtr(1), new IntPtr((rowHeight / 2 << 16) | 30));
+                    SendMessage(reorderList.Handle, 0x200, new IntPtr(1), new IntPtr((rowHeight * 3 - 2 << 16) | 30));
+                    SendMessage(reorderList.Handle, 0x202, IntPtr.Zero, new IntPtr((rowHeight * 3 - 2 << 16) | 30));
+                    Check(Launcher.Load(Path.Combine(session, "form.xml"))[0] == first, "短按移动意外改变顺序");
+                    SendMessage(reorderList.Handle, 0x201, new IntPtr(1), new IntPtr((rowHeight / 2 << 16) | 30));
+                    System.Threading.Thread.Sleep(450);
+                    Application.DoEvents();
+                    SendMessage(reorderList.Handle, 0x200, new IntPtr(1), new IntPtr((rowHeight * 3 - 2 << 16) | 30));
+                    using (var bitmap = new Bitmap(reorderList.Width, reorderList.Height))
+                    {
+                        reorderList.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                        bitmap.Save(Path.Combine(work, "reorder-insertion-preview.png"));
+                    }
+                    SendMessage(reorderList.Handle, 0x202, IntPtr.Zero, new IntPtr((rowHeight * 3 - 2 << 16) | 30));
+                    Check(Launcher.Load(Path.Combine(session, "form.xml")).SequenceEqual(new[] { second, session, first }), "长按拖动未保存新顺序");
+                    using (var reorderedForm = new MainForm(Path.Combine(session, "form.xml"), false))
+                    {
+                        var restoredList = (ListView)reorderedForm.Controls.Find("ItemsList", true)[0];
+                        Check(restoredList.Items[0].SubItems[2].Text == second && restoredList.Items[2].SubItems[2].Text == first, "重新加载未保留排序");
+                    }
+                    var reorderedOpened = new System.Collections.Generic.List<string>();
+                    Check(Wait(form.OpenItems(false, delegate(string p) { reorderedOpened.Add(p); }, false))
+                        && reorderedOpened.SequenceEqual(new[] { second, session, first }), "实际打开未遵循拖动顺序");
+                    form.MoveItem(2, 0);
+                    Check(Launcher.Load(Path.Combine(session, "form.xml")).SequenceEqual(new[] { first, second, session }), "向上调整顺序失败");
+                    foreach (ListViewItem item in reorderList.Items) item.Selected = false;
                     int calls = 0;
                     Check(Wait(form.OpenItems(false, delegate(string p) { calls++; }, false)), "全部打开失败");
                     Check(calls == 3 && !form.IsDisposed, "全部打开数量或保留界面失败");

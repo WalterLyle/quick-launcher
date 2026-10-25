@@ -14,6 +14,39 @@ namespace QuickLauncher
         bool synchronizingScroll, marquee;
         bool viewportUpdatePending;
         Point marqueeStart, marqueeEnd;
+        readonly Timer reorderTimer = new Timer { Interval = 30 };
+        int pressedRow = -1, pressedAt, insertionRow, hoverRow = -1;
+        bool reordering, pointerInside;
+        Point pressedPoint, pointer;
+        internal Func<bool> CanReorder;
+        internal event Action<int, int> RowReordered;
+        [StructLayout(LayoutKind.Sequential)]
+        struct MouseTracking { internal int Size, Flags; internal IntPtr Window; internal int HoverTime; }
+        [DllImport("user32.dll")]
+        static extern bool TrackMouseEvent(ref MouseTracking tracking);
+        void CancelReorder()
+        {
+            reorderTimer.Stop(); pressedRow = -1; reordering = false; Cursor = Cursors.Default; Invalidate();
+        }
+        void ReorderTick(object sender, EventArgs e)
+        {
+            if (!Capture || CanReorder == null || !CanReorder() || pressedRow >= Items.Count) { CancelReorder(); return; }
+            if (unchecked(Environment.TickCount - pressedAt) < 400) return;
+            Cursor = Cursors.SizeAll;
+            if (!reordering && (Math.Abs(pointer.X - pressedPoint.X) >= SystemInformation.DragSize.Width / 2
+                || Math.Abs(pointer.Y - pressedPoint.Y) >= SystemInformation.DragSize.Height / 2)) reordering = true;
+            if (!reordering) return;
+            int edge = Math.Min(PixelRowHeight, ClientSize.Height / 3);
+            if (pointer.Y < edge) SetPixelOffset(pixelOffset - Math.Max(1, PixelRowHeight / 5));
+            else if (pointer.Y > ClientSize.Height - edge) SetPixelOffset(pixelOffset + Math.Max(1, PixelRowHeight / 5));
+            UpdateInsertion();
+        }
+        void UpdateInsertion()
+        {
+            insertionRow = Math.Max(0, Math.Min(Items.Count, (Math.Max(0, pointer.Y + pixelOffset) + PixelRowHeight / 2) / PixelRowHeight));
+            Cursor = Cursors.SizeAll;
+            itemTip.Hide(this); Invalidate();
+        }
         internal int PixelOffset { get { return pixelOffset; } }
         internal int PixelRowHeight
         {
@@ -144,6 +177,7 @@ namespace QuickLauncher
         {
             if (scrollBar == null) { base.OnPaint(e); return; }
             SynchronizePixelScroll();
+            hoverRow = pointerInside ? RowAt(pointer) : -1;
             if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
             using (var frame = new Bitmap(ClientSize.Width, ClientSize.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
             {
@@ -159,7 +193,8 @@ namespace QuickLauncher
                         // Native insertion can request a paint before WinForms registers the item object.
                         if (item == null) { QueueViewportUpdate(); continue; }
                         Rectangle row = PixelRowBounds(index);
-                        if (item.Selected) using (var fill = new SolidBrush(Theme.Hover)) graphics.FillRectangle(fill, row);
+                        bool hovered = index == hoverRow;
+                        if (item.Selected || hovered) using (var fill = new SolidBrush(hovered ? Color.FromArgb(91, 101, 109) : Theme.Hover)) graphics.FillRectangle(fill, row);
                         int left = 0;
                         for (int display = 0; display < Columns.Count; display++)
                             foreach (ColumnHeader column in Columns)
@@ -170,6 +205,7 @@ namespace QuickLauncher
                                         Rectangle cell = new Rectangle(left, row.Top, column.Width, row.Height);
                                         var saved = graphics.Save();
                                         graphics.SetClip(cell, System.Drawing.Drawing2D.CombineMode.Intersect);
+                                        if (hovered) cell.Offset(0, -(int)Math.Max(1, Math.Round(2 * DeviceDpi / 96f)));
                                         DrawCellText(graphics, item.SubItems[column.Index].Text, Font, cell, item.ForeColor, DeviceDpi);
                                         graphics.Restore(saved);
                                     }
@@ -177,6 +213,11 @@ namespace QuickLauncher
                                 }
                     }
                     if (marquee) using (var pen = new Pen(Theme.Muted)) graphics.DrawRectangle(pen, MarqueeBounds());
+                    if (reordering) using (var pen = new Pen(Color.FromArgb(153, 205, 255), Math.Max(2, DeviceDpi / 48f)))
+                    {
+                        int y = Math.Max(1, Math.Min(ClientSize.Height - 2, insertionRow * PixelRowHeight - pixelOffset));
+                        graphics.DrawLine(pen, 0, y, ClientSize.Width, y);
+                    }
                 }
                 e.Graphics.DrawImage(frame, ClientRectangle, 0, 0, frame.Width, frame.Height, GraphicsUnit.Pixel);
             }
@@ -207,6 +248,12 @@ namespace QuickLauncher
             Focus();
             scrollAnimation.Stop(); scrollTarget = pixelOffset;
             int index = RowAt(e.Location);
+            CancelReorder();
+            if (e.Button == MouseButtons.Left && index >= 0 && ModifierKeys == Keys.None && CanReorder != null && CanReorder())
+            {
+                pressedRow = index; pressedPoint = pointer = e.Location; pressedAt = Environment.TickCount;
+                Capture = true; reorderTimer.Start();
+            }
             if (e.Button == MouseButtons.Left || e.Button == MouseButtons.Right)
                 SelectPixelRow(index, (ModifierKeys & Keys.Control) != 0, (ModifierKeys & Keys.Shift) != 0, e.Button == MouseButtons.Right);
             if (e.Button == MouseButtons.Left && index < 0 && MultiSelect)
@@ -224,6 +271,11 @@ namespace QuickLauncher
         {
             base.OnMouseMove(e);
             if (scrollBar == null) return;
+            pointer = e.Location;
+            pointerInside = ClientRectangle.Contains(pointer);
+            var tracking = new MouseTracking { Size = Marshal.SizeOf(typeof(MouseTracking)), Flags = 2, Window = Handle };
+            TrackMouseEvent(ref tracking);
+            if (pressedRow >= 0) ReorderTick(this, EventArgs.Empty);
             if (marquee)
             {
                 marqueeEnd = new Point(e.X, e.Y + pixelOffset);
@@ -232,6 +284,7 @@ namespace QuickLauncher
                 Invalidate();
             }
             int hovered = RowAt(e.Location);
+            if (hoverRow != hovered) { hoverRow = hovered; Invalidate(); }
             if (hovered != tipIndex)
             {
                 tipIndex = hovered;
@@ -240,10 +293,20 @@ namespace QuickLauncher
         }
         protected override void OnMouseUp(MouseEventArgs e)
         {
+            if (e.Button == MouseButtons.Left && pressedRow >= 0)
+            {
+                pointer = e.Location;
+                if (reordering) UpdateInsertion();
+                int source = pressedRow, target = insertionRow > source ? insertionRow - 1 : insertionRow;
+                bool commit = reordering && ClientRectangle.Contains(e.Location) && CanReorder != null && CanReorder();
+                CancelReorder();
+                if (commit && source != target && RowReordered != null) RowReordered(source, target);
+            }
             if (marquee && e.Button == MouseButtons.Left) { marquee = false; Capture = false; Invalidate(); }
             base.OnMouseUp(e);
         }
-        protected override void OnMouseCaptureChanged(EventArgs e) { if (!Capture) { marquee = false; Invalidate(); } base.OnMouseCaptureChanged(e); }
+        protected override void OnMouseLeave(EventArgs e) { pointerInside = false; hoverRow = tipIndex = -1; itemTip.Hide(this); Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseCaptureChanged(EventArgs e) { if (!Capture) { marquee = false; CancelReorder(); } base.OnMouseCaptureChanged(e); }
         protected override void OnColumnWidthChanged(ColumnWidthChangedEventArgs e) { base.OnColumnWidthChanged(e); if (scrollBar != null) Invalidate(); }
         protected override void OnResize(EventArgs e) { base.OnResize(e); SynchronizePixelScroll(); Invalidate(); }
         protected override void OnDpiChangedAfterParent(EventArgs e) { base.OnDpiChangedAfterParent(e); SynchronizePixelScroll(); Invalidate(); }
@@ -254,6 +317,7 @@ namespace QuickLauncher
         }
         protected override void OnKeyDown(KeyEventArgs e)
         {
+            if (pressedRow >= 0) { CancelReorder(); Capture = false; if (e.KeyCode == Keys.Escape) { e.Handled = true; e.SuppressKeyPress = true; return; } }
             if (scrollBar != null && Items.Count > 0)
             {
                 int current = FocusedItem == null ? 0 : FocusedItem.Index;
@@ -284,7 +348,7 @@ namespace QuickLauncher
         }
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { scrollAnimation.Dispose(); itemTip.Dispose(); }
+            if (disposing) { reorderTimer.Dispose(); scrollAnimation.Dispose(); itemTip.Dispose(); }
             base.Dispose(disposing);
         }
     }

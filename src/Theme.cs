@@ -128,6 +128,7 @@ namespace QuickLauncher
 
     internal sealed class ClearCheckBox : CheckBox
     {
+        internal bool WrapText;
         internal ClearCheckBox()
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -168,13 +169,15 @@ namespace QuickLauncher
             // Use the same center as the box, without extra native checkbox glyph padding.
             var textBounds = new Rectangle((int)(27 * scale), 0, Math.Max(0, Width - (int)(27 * scale)), Height);
             TextRenderer.DrawText(e.Graphics, Text, Font, textBounds, ink,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.HidePrefix | TextFormatFlags.NoPadding);
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | (WrapText ? TextFormatFlags.WordBreak : TextFormatFlags.SingleLine)
+                | TextFormatFlags.HidePrefix | TextFormatFlags.NoPadding);
             if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(e.Graphics, textBounds, ink, BackColor);
         }
     }
 
     internal sealed class RoundedPanel : Panel
     {
+        internal bool HideTopBorder;
         internal RoundedPanel()
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -185,7 +188,10 @@ namespace QuickLauncher
         {
             e.Graphics.Clear(Parent == null ? Theme.Main : Parent.BackColor);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var path = Theme.Round(new RectangleF(.5f, .5f, Width - 1, Height - 1), 13 * e.Graphics.DpiX / 96f))
+            float radius = 13 * e.Graphics.DpiX / 96f;
+            float extension = HideTopBorder ? 2 * radius + 1 : 0;
+            // In the tabbed view the page continues above its viewport; only its bottom corners are exposed.
+            using (var path = Theme.Round(new RectangleF(.5f, .5f - extension, Width - 1, Height - 1 + extension), radius))
             using (var brush = new SolidBrush(BackColor))
             using (var border = new Pen(Theme.Border))
             {
@@ -430,6 +436,7 @@ namespace QuickLauncher
             bar.ValueChanged += delegate { SetPixelOffset(bar.Value); };
             bar.ScrollWheel += delegate(object sender, MouseEventArgs e) { SmoothWheel(e.Delta); };
             scrollAnimation.Tick += AnimateScroll;
+            reorderTimer.Tick += ReorderTick;
             SynchronizePixelScroll();
         }
         protected override void OnMouseWheel(MouseEventArgs e)

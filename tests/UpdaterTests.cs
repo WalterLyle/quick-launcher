@@ -71,6 +71,32 @@ namespace QuickLauncher
             Reject(() => AutoUpdater.ExtractPortable(badZip, Path.Combine(work, "bad-extract"), current), "接受了越界 ZIP 项目");
             Check(!File.Exists(Path.Combine(work, "items.xml")), "ZIP 越界写入");
             Check(AutoUpdater.InstallerArguments(target).Contains("/DIR=\"" + target + "\""), "安装目录参数未正确引用");
+            string restartConfig = Path.Combine(work, "restart.xml");
+            Launcher.Save(restartConfig, new[] { Application.ExecutablePath }, true, "en");
+            byte[] restartSettings = File.ReadAllBytes(restartConfig);
+            foreach (bool portable in new[] { false, true })
+            {
+                var restart = AutoUpdater.RestartStartInfo(new UpdatePlan { Target = target, Portable = portable });
+                Check(restart.FileName == Path.Combine(target, "QuickLauncher.exe") && restart.WorkingDirectory == target
+                    && !restart.UseShellExecute && restart.Arguments == (portable ? "--updated --portable" : "--updated"),
+                    "更新重启缺少防重复打开参数或丢失便携模式");
+                using (var restarted = Program.CreateMainForm(restartConfig, restart.Arguments.Split(' '), false))
+                {
+                    restarted.Opacity = 0;
+                    restarted.Show();
+                    Application.DoEvents();
+                    var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                    Check(restarted.Visible && !(bool)typeof(MainForm).GetField("startupHandled", flags).GetValue(restarted),
+                        "更新重启触发了自动打开列表或隐藏了窗口");
+                    restarted.Hide();
+                    restarted.ShowMainWindow();
+                    Application.DoEvents();
+                    Check(!(bool)typeof(MainForm).GetField("startupHandled", flags).GetValue(restarted),
+                        "更新后恢复窗口触发了自动打开列表");
+                }
+            }
+            Check(restartSettings.SequenceEqual(File.ReadAllBytes(restartConfig)) && Launcher.LoadAutoOpen(restartConfig),
+                "更新重启改变了用户自动打开设置");
             var update = new ReleaseUpdate(new Version(9, 0, 0), "v9.0.0");
             using (var form = new MainForm(Path.Combine(work, "ui.xml"), false, false))
             {

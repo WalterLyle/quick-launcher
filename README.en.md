@@ -17,13 +17,23 @@ The installed edition stores your list in `%LOCALAPPDATA%\QuickLauncher\items.xm
 
 Both editions share a single-instance restriction: exit the running launcher before starting another edition. The current release is not code-signed.
 
-An **Update** button appears in the upper-right corner when a newer stable release is available. Click it to download, verify SHA-256, update and restart automatically. Both editions preserve your list and settings. The installer upgrades the existing location; the portable edition replaces only application files and rolls back if replacement fails. After updating, the editor opens without automatically launching your items again. Failed downloads can be retried. The launcher checks once in the background each time it starts; check failures do not interrupt normal use.
+An **Update** button appears in the upper-right corner when a newer stable release is available. Click it to read the GitHub release notes, then choose **Update now** or **Later**. Confirming the update downloads the package, verifies SHA-256, updates and restarts automatically. Both editions preserve your list and settings. The installer upgrades the existing location; the portable edition replaces only application files and rolls back if replacement fails. After updating, the editor opens without automatically launching your items again. Failed downloads can be retried. The launcher checks once in the background each time it starts; check failures do not interrupt normal use.
 
 ## Usage
 
 Start the installed edition from the Start menu or desktop. For the portable edition, run `QuickLauncher.exe` from the extracted folder. After building from source, run `dist\QuickLauncher.exe`.
 
-Use **Switch to English / 切换到中文** in the bottom-left corner to change the interface language immediately, without restarting. The preference is saved alongside your list; changing languages preserves your items, selection and scroll position. Built-in controls in Windows file pickers follow the Windows display language.
+Use **Switch to English / 切换回中文** in the bottom-left corner to change the interface language immediately, without restarting. The preference is saved alongside your list; changing languages preserves your items, selection and scroll position. Built-in controls in Windows file pickers follow the Windows display language.
+
+Click **Advanced view** at the bottom left to show plan tabs and the **Delay (s)** column. **Back to simple view** hides these controls while continuing to use the same active plan and delays. The default window is 1120 × 692, approximately the golden ratio, and remains freely resizable.
+
+- Start with **Plan 1**. The **＋** on the right adds and activates Plan 2, Plan 3, and so on. Clicking a tab immediately selects that plan for editing and launching. Plans, the active selection, and the view mode are saved automatically. Automatic startup uses the last selected plan too.
+- Double-click a plan tab, or right-click and choose **Rename plan**, to give it a unique name of 1–40 characters. Names are saved automatically. **Delete plan** removes its launch entries and keeps original files. Deleting the active plan selects a neighbor; deleting the last one leaves a blank plan.
+- Double-click a delay cell or select entries and choose **Set delay…** from the context menu. The dark, rounded dialog accepts whole seconds from 0 to 86400, with presets for immediate launch, 5, 10, and 30 seconds. Numbers above 86400 are automatically capped at 86400. Other invalid input shows an inline message and disables Save. Multiple entries can be edited together. All new entries default to 0 seconds and can be adjusted manually.
+- All delays use one clock starting when you click Open. Two entries set to 10 seconds send requests in list order starting at second 10, without waiting another 10 seconds between them. Requests do not wait for applications to finish loading. **Cancel launch** stops pending requests and leaves already launched apps running.
+- Entries sort automatically by increasing delay, preserving the current order within equal delays. Dragging is allowed only within the same delay group; dragging across groups keeps the usual cursor and insertion line, then leaves the order unchanged and explains the delay conflict after release.
+
+Existing lists load as Plan 1, retaining their order, zero delays, language and automatic-open preferences. Configuration and backup locations are unchanged. Older versions can read the active plan's paths, but cannot use plans or delays; editing and saving with an older version overwrites the new settings, so keep a configuration backup before downgrading.
 
 1. Drag `.lnk` shortcuts, files, or folders from File Explorer into the list, or use **添加文件** (Add files) / **添加文件夹** (Add folder). To add a website, click **添加网站** (Add website) and enter its address, such as `www.example.com`. Addresses without a scheme use `https://`. No local shortcut file is created. Websites are saved with the other entries and opened through Windows Shell in your default browser, even if the browser is already running.
 2. Click **全部打开** (Open all) to send an open request for each entry and keep the launcher open.
@@ -34,6 +44,10 @@ Running applications are skipped when they can be detected. This supports `.exe`
 Windows Shell handles shortcuts, preserving their targets, arguments, and working directories. Files use their default applications. A successful open request does not mean the target application has finished loading.
 
 The list is saved automatically and restored on startup. Duplicate file paths are not added. Select entries and click **移除选中** (Remove selected), or press Delete, to remove them. **清空列表** (Clear list) only removes the saved entries; original files remain untouched. Both removal buttons are on the right side of the toolbar.
+
+Hold a row for about 0.4 seconds, then drag it to the blue insertion line to reorder entries with the same delay. Drag near the top or bottom to scroll; press Esc to cancel. The new order is saved automatically and used to send launch requests from top to bottom. Hovering highlights the row and lifts its text slightly.
+
+When an update is available, a blue dot appears at the bottom right of the system tray icon. Hover to see the available version; click the tray icon to open the window and use the update button.
 
 If an entry cannot be opened, the launcher continues with the remaining entries, reports the failures, and stays open. Only one launcher instance can run per Windows session; starting it again attempts to show the existing window.
 
@@ -52,9 +66,11 @@ Run these commands from the project root:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
-$p = Start-Process .\dist\QuickLauncher.exe -ArgumentList '--self-test' -Wait -PassThru
-Get-Content .\tests\work\result.txt
+$p = Start-Process .\dist\QuickLauncher.exe -ArgumentList '--self-test-background' -WindowStyle Hidden -Wait -PassThru
+Get-Content .\tests\work\background-result.txt
 ```
+
+This verifies plans, compatibility, delay sorting and timing, cancellation, and the tray update indicator without showing windows or launching real applications. The full `--self-test` includes visible UI and real launch checks; run it only when interactive testing is explicitly wanted and will not interrupt the user. Its report is `tests\work\result.txt`.
 
 `src\Program.cs` contains the interface, list storage, and Shell launch logic. `tests\LauncherTests.cs` contains the self-tests.
 

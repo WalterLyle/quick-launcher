@@ -14,11 +14,13 @@ namespace QuickLauncher
     {
         internal readonly Version Version;
         internal readonly string DownloadUrl;
+        internal readonly string Notes;
 
-        internal ReleaseUpdate(Version version, string tag)
+        internal ReleaseUpdate(Version version, string tag, string notes = null)
         {
             Version = version;
             DownloadUrl = "https://github.com/WalterLyle/quick-launcher/releases/tag/" + Uri.EscapeDataString(tag);
+            Notes = notes ?? "";
         }
     }
 
@@ -67,7 +69,8 @@ namespace QuickLauncher
                     && (string.Equals(name as string, prefix + "setup.exe", StringComparison.Ordinal)
                         || string.Equals(name as string, prefix + "portable.zip", StringComparison.Ordinal));
             });
-            return hasDownload ? new ReleaseUpdate(version, tag) : null;
+            string notes = release.TryGetValue("body", out value) ? value as string : null;
+            return hasDownload ? new ReleaseUpdate(version, tag, notes) : null;
         }
 
         internal static Task<ReleaseUpdate> Check(Version currentVersion)
