@@ -82,8 +82,31 @@ namespace QuickLauncher
         static readonly IEqualityComparer<string> Comparer = new TargetComparer();
         public static string ConfigPath(string baseDirectory, string localAppData, bool portable)
         {
-            bool usePortable = portable || File.Exists(Path.Combine(baseDirectory, "portable.flag"));
-            return Path.Combine(usePortable ? Path.Combine(baseDirectory, "data") : Path.Combine(localAppData, "QuickLauncher"), "items.xml");
+            return Path.Combine(localAppData, "QuickLauncher", "items.xml");
+        }
+        internal static bool IsPortableEdition(string baseDirectory, bool portable)
+        {
+            // Edition still controls update packages, but no longer selects a separate launch list.
+            return portable || File.Exists(Path.Combine(baseDirectory, "portable.flag"));
+        }
+        internal static string PrepareConfig(string baseDirectory, string localAppData, bool portable)
+        {
+            string config = ConfigPath(baseDirectory, localAppData, portable);
+            string legacy = Path.Combine(baseDirectory, "data", "items.xml");
+            // An existing shared list is authoritative, including an intentionally empty list.
+            if (File.Exists(config) || !IsPortableEdition(baseDirectory, portable) || !File.Exists(legacy)) return config;
+            Directory.CreateDirectory(Path.GetDirectoryName(config));
+            string temp = config + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.Copy(legacy, temp);
+                LaunchWorkspace.Load(temp);
+                LoadAutoOpen(temp);
+                // Preserve all settings byte-for-byte and never overwrite an existing shared list.
+                File.Move(temp, config);
+            }
+            finally { if (File.Exists(temp)) File.Delete(temp); }
+            return config;
         }
         public static bool IsWebsite(string value)
         {
@@ -515,8 +538,8 @@ namespace QuickLauncher
             startWithWindows.ForeColor = Theme.Muted;
             startWithWindows.Font = Theme.UiFont(9F);
             startWithWindows.Cursor = Theme.SystemHand;
-            bool portable = File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "portable.flag"))
-                || Environment.GetCommandLineArgs().Any(arg => string.Equals(arg, "--portable", StringComparison.OrdinalIgnoreCase));
+            bool portable = Launcher.IsPortableEdition(AppDomain.CurrentDomain.BaseDirectory,
+                Environment.GetCommandLineArgs().Any(arg => string.Equals(arg, "--portable", StringComparison.OrdinalIgnoreCase)));
             string startupCommand = StartupRegistration.Command(Application.ExecutablePath, portable);
             try { startWithWindows.Checked = StartupRegistration.IsEnabled(startupCommand); }
             catch { startWithWindows.Enabled = false; }
@@ -794,7 +817,8 @@ namespace QuickLauncher
             updateButton.Text = UiText.T("正在下载…");
             try
             {
-                bool portable = string.Equals(Path.GetFullPath(config), Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data", "items.xml")), StringComparison.OrdinalIgnoreCase);
+                bool portable = Launcher.IsPortableEdition(AppDomain.CurrentDomain.BaseDirectory,
+                    Environment.GetCommandLineArgs().Any(arg => string.Equals(arg, "--portable", StringComparison.OrdinalIgnoreCase)));
                 var progress = new Progress<int>(percent => {
                     if (!IsDisposed && !Disposing && installingUpdate) updateButton.Text = UiText.F("下载 {0}%", percent);
                 });
@@ -1090,9 +1114,20 @@ namespace QuickLauncher
                     SingleInstance.ActivateExisting();
                     return 0;
                 }
-                string config = Launcher.ConfigPath(AppDomain.CurrentDomain.BaseDirectory,
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    args.Any(arg => string.Equals(arg, "--portable", StringComparison.OrdinalIgnoreCase)));
+                string config;
+                try
+                {
+                    config = Launcher.PrepareConfig(AppDomain.CurrentDomain.BaseDirectory,
+                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        args.Any(arg => string.Equals(arg, "--portable", StringComparison.OrdinalIgnoreCase)));
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show("无法迁移旧版便携列表，原文件已保留。请检查配置文件或目录权限后重试。\n"
+                        + "Could not migrate the legacy portable list. The original is preserved. Check the configuration or folder permissions and retry.\n\n"
+                        + ex.Message, "QuickLauncher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return 1;
+                }
                 Application.Run(CreateMainForm(config, args));
             }
             return 0;

@@ -24,9 +24,13 @@ $portableReadme = @'
 QuickLauncher portable edition
 
 Extract this entire ZIP to a writable folder and run QuickLauncher.exe.
-Keep portable.flag beside the executable. Your launch list will be stored in
-data\items.xml in this folder. Copy the whole folder to move your list.
-The ZIP contains no saved launch list. Do not redistribute your personal data folder.
+Keep portable.flag beside the executable so updates use the portable ZIP.
+Both editions store your launch list and settings in
+%LOCALAPPDATA%\QuickLauncher\items.xml for the current Windows user.
+If this shared file does not exist, the old data\items.xml beside the program
+is copied there automatically. The old file is preserved. Existing shared data wins.
+Copying this program folder to another PC does not transfer your list.
+The ZIP contains no saved launch list.
 
 Requires Windows 10/11 and .NET Framework 4.7 or later. No administrator access is required.
 Running apps are skipped when detectable. Websites, files and folders are opened normally.

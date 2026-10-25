@@ -831,6 +831,75 @@ namespace QuickLauncher
             UiText.SetLanguage(false);
         }
 
+        static void CheckSharedConfigInBackground(string session)
+        {
+            string root = Path.Combine(session, "shared-config");
+            string app = Path.Combine(root, "portable");
+            string userData = Path.Combine(root, "local-app-data");
+            string shared = Path.Combine(userData, "QuickLauncher", "items.xml");
+            string legacy = Path.Combine(app, "data", "items.xml");
+            Directory.CreateDirectory(app);
+            Check(Launcher.ConfigPath(app, userData, false) == shared
+                && Launcher.ConfigPath(app, userData, true) == shared, "两个版本没有共用当前用户的启动列表");
+            Check(Launcher.PrepareConfig(app, userData, true) == shared && !Directory.Exists(userData),
+                "全新便携版创建了空配置或未选择统一目录");
+            var workspace = new LaunchWorkspace { Advanced = true, Selected = 1 };
+            workspace.Plans[0].Name = "工作";
+            workspace.Plans[0].Paths.Add("https://example.com/work");
+            var secondPlan = new LaunchPlan { Name = "阅读", Number = 2 };
+            secondPlan.Paths.Add("https://example.com/read");
+            secondPlan.SetDelay(secondPlan.Paths[0], 10);
+            workspace.Plans.Add(secondPlan);
+            workspace.Save(legacy, true, "en");
+            byte[] legacyBytes = File.ReadAllBytes(legacy);
+            File.WriteAllText(legacy + ".bak", "legacy backup");
+            Check(Launcher.PrepareConfig(app, userData, false) == shared && !File.Exists(shared),
+                "安装版意外导入了无便携标记目录中的列表");
+            Check(Launcher.IsPortableEdition(app, true) && !Launcher.IsPortableEdition(app, false),
+                "显式便携参数未正确选择更新包类型");
+            File.WriteAllText(Path.Combine(app, "portable.flag"), "");
+            Check(Launcher.IsPortableEdition(app, false)
+                && Launcher.ConfigPath(app, userData, false) == shared, "便携标记影响了统一数据目录或丢失更新包类型");
+            Check(Launcher.PrepareConfig(app, userData, false) == shared
+                && legacyBytes.SequenceEqual(File.ReadAllBytes(shared)), "旧便携配置未完整迁移");
+            var migrated = LaunchWorkspace.Load(shared);
+            Check(migrated.Plans.Count == 2 && migrated.Selected == 1 && migrated.Advanced
+                && migrated.Current.Name == "阅读" && migrated.Current.Delay("https://example.com/read") == 10
+                && Launcher.LoadAutoOpen(shared) && Launcher.LoadLanguage(shared) == "en", "迁移丢失方案、延迟或设置");
+            Check(legacyBytes.SequenceEqual(File.ReadAllBytes(legacy)) && File.ReadAllText(legacy + ".bak") == "legacy backup",
+                "迁移修改了旧便携配置或备份");
+            string otherApp = Path.Combine(root, "another-copy");
+            Directory.CreateDirectory(otherApp);
+            Check(Launcher.PrepareConfig(otherApp, userData, true) == shared
+                && Launcher.PrepareConfig(otherApp, userData, false) == shared, "重新解压或切换安装版丢失了共享列表");
+            Launcher.Save(shared, new[] { "https://example.com/shared" }, false, "zh-CN");
+            byte[] sharedBytes = File.ReadAllBytes(shared);
+            Launcher.PrepareConfig(app, userData, true);
+            Check(sharedBytes.SequenceEqual(File.ReadAllBytes(shared)), "旧便携配置覆盖了已有共享列表");
+            Launcher.Save(shared, new string[0]);
+            Launcher.PrepareConfig(app, userData, true);
+            Check(Launcher.Load(shared).Count == 0, "用户清空列表后旧便携数据被再次导入");
+            string explicitUser = Path.Combine(root, "explicit-user");
+            File.Delete(Path.Combine(app, "portable.flag"));
+            string explicitShared = Launcher.PrepareConfig(app, explicitUser, true);
+            Check(legacyBytes.SequenceEqual(File.ReadAllBytes(explicitShared)), "--portable 未迁移旧便携列表");
+            string invalidUser = Path.Combine(root, "invalid-user");
+            string invalidShared = Launcher.ConfigPath(app, invalidUser, true);
+            File.WriteAllText(legacy, "<launcher><plans selected=\"9\"><plan /></plans></launcher>");
+            bool rejected = false;
+            try { Launcher.PrepareConfig(app, invalidUser, true); }
+            catch (InvalidDataException) { rejected = true; }
+            Check(rejected && !File.Exists(invalidShared) && File.Exists(legacy)
+                && Directory.GetFiles(Path.GetDirectoryName(invalidShared)).Length == 0, "无效旧配置被导入或留下了不完整文件");
+            File.WriteAllBytes(legacy, legacyBytes);
+            Directory.CreateDirectory(invalidShared);
+            rejected = false;
+            try { Launcher.PrepareConfig(app, invalidUser, true); }
+            catch (IOException) { rejected = true; }
+            Check(rejected && legacyBytes.SequenceEqual(File.ReadAllBytes(legacy))
+                && Directory.GetFiles(Path.GetDirectoryName(invalidShared)).Length == 0, "迁移写入失败后原列表受损或遗留临时文件");
+        }
+
         // This entry point must never show a form, create a visible tray icon, or launch another process.
         public static int RunBackground()
         {
@@ -841,6 +910,7 @@ namespace QuickLauncher
             Directory.CreateDirectory(session);
             try
             {
+                CheckSharedConfigInBackground(session);
                 CheckPlansInBackground(session);
                 var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
                 var badgeField = typeof(MainForm).GetField("updateTrayIcon", flags);
@@ -879,7 +949,7 @@ namespace QuickLauncher
                     form.Dispose();
                     Check(badgeField.GetValue(form) == null, "退出时未释放托盘徽标");
                 }
-                File.WriteAllText(report, "PASS: 无窗口验证；旧列表迁移、多方案保存与恢复、方案改名与删除、原文件保留、延迟输入校验与离屏预览、当前方案启动、延迟稳定排序、同组拖拽、程序与快捷方式统一默认零延迟及已有延迟保留、绝对延迟计时；托盘蓝色更新圆点、多尺寸与透明背景、版本提示、中英文、离线保留、无更新清除、重复切换及退出资源释放。\r\n");
+                File.WriteAllText(report, "PASS: 无窗口验证；安装版与便携版统一存储、旧便携列表完整迁移、已有共享列表优先、清空后不重复导入、迁移失败保留原文件、便携更新类型保留；旧列表迁移、多方案保存与恢复、方案改名与删除、原文件保留、延迟输入校验与离屏预览、当前方案启动、延迟稳定排序、同组拖拽、程序与快捷方式统一默认零延迟及已有延迟保留、绝对延迟计时；托盘蓝色更新圆点、多尺寸与透明背景、版本提示、中英文、离线保留、无更新清除、重复切换及退出资源释放。\r\n");
                 return 0;
             }
             catch (Exception ex)
@@ -1241,10 +1311,10 @@ namespace QuickLauncher
                 string installedConfig = Path.Combine(fakeLocalAppData, "QuickLauncher", "items.xml");
                 string portableConfig = Path.Combine(session, "data", "items.xml");
                 Check(Launcher.ConfigPath(session, fakeLocalAppData, false) == installedConfig, "安装版配置位置错误");
-                Check(Launcher.ConfigPath(session, fakeLocalAppData, true) == portableConfig, "便携参数配置位置错误");
+                Check(Launcher.ConfigPath(session, fakeLocalAppData, true) == installedConfig, "便携参数未使用统一配置位置");
                 string portableFlag = Path.Combine(session, "portable.flag");
                 File.WriteAllText(portableFlag, "");
-                Check(Launcher.ConfigPath(session, fakeLocalAppData, false) == portableConfig, "便携标记配置位置错误");
+                Check(Launcher.ConfigPath(session, fakeLocalAppData, false) == installedConfig, "便携标记未使用统一配置位置");
                 File.Delete(portableFlag);
                 Check(!File.Exists(installedConfig) && !File.Exists(portableConfig), "配置位置检测写入了用户数据");
                 string second = Path.Combine(session, "second.txt");

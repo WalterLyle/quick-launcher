@@ -25,7 +25,7 @@ function Invoke-Upgrade([bool]$Portable) {
     }
     Copy-Item (Join-Path $baseline 'QuickLauncher.exe') (Join-Path $target 'QuickLauncher.exe') -Force
     Copy-Item (Join-Path $baseline 'QuickLauncher.exe.config') (Join-Path $target 'QuickLauncher.exe.config') -Force
-    $configDir = if ($Portable) { Join-Path $target 'data' } else { Join-Path $env:LOCALAPPDATA 'QuickLauncher' }
+    $configDir = Join-Path $env:LOCALAPPDATA 'QuickLauncher'
     New-Item -ItemType Directory -Path $configDir -Force | Out-Null
     if ($Portable) { [IO.File]::WriteAllText((Join-Path $target 'portable.flag'), '') }
     $config = Join-Path $configDir 'items.xml'
@@ -81,3 +81,49 @@ function Invoke-Upgrade([bool]$Portable) {
 }
 Invoke-Upgrade $true
 Invoke-Upgrade $false
+
+# Exercise the packaged portable executable's real startup and migration path.
+$sharedConfig = Join-Path $env:LOCALAPPDATA 'QuickLauncher\items.xml'
+$savedShared = [IO.File]::ReadAllBytes($sharedConfig)
+$migrationTarget = Join-Path $scratch 'migration portable'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $packageRoot "QuickLauncher-$version-windows-portable.zip"), $migrationTarget)
+$legacyDir = Join-Path $migrationTarget 'data'
+New-Item -ItemType Directory -Path $legacyDir | Out-Null
+$legacyConfig = Join-Path $legacyDir 'items.xml'
+$legacyText = '<launcher autoOpen="true" language="en" advanced="true"><item path="Z:\missing-migration-test.exe" delay="10" /><plans selected="1"><plan name="Work" number="1"><item path="https://example.com/" delay="0" /></plan><plan name="Read" number="2"><item path="Z:\missing-migration-test.exe" delay="10" /></plan></plans></launcher>'
+[IO.File]::WriteAllText($legacyConfig, $legacyText)
+$legacyHash = (Get-FileHash -LiteralPath $legacyConfig -Algorithm SHA256).Hash
+$migrationProcess = $null
+try {
+    Remove-Item -LiteralPath $sharedConfig
+    $migrationProcess = Start-Process (Join-Path $migrationTarget 'QuickLauncher.exe') -ArgumentList '--updated' -WindowStyle Hidden -PassThru
+    for ($attempt = 0; $attempt -lt 50; $attempt++) {
+        Start-Sleep -Milliseconds 200
+        $migrationProcess.Refresh()
+        if ($migrationProcess.HasExited) { throw 'Portable migration exited unexpectedly' }
+        if ($migrationProcess.MainWindowHandle -ne 0 -and (Test-Path -LiteralPath $sharedConfig)) { break }
+    }
+    if ($migrationProcess.MainWindowTitle -ne "Quick Launcher v$version") { throw 'Migrated language or version was not restored' }
+    if ((Get-FileHash -LiteralPath $sharedConfig -Algorithm SHA256).Hash -ne $legacyHash) { throw 'Legacy plans or settings were not migrated intact' }
+    if ((Get-FileHash -LiteralPath $legacyConfig -Algorithm SHA256).Hash -ne $legacyHash) { throw 'Legacy portable list was modified' }
+    if (-not $migrationProcess.CloseMainWindow() -or -not $migrationProcess.WaitForExit(10000)) { throw 'Migrated launcher did not close normally' }
+    $migrationProcess = $null
+    [IO.File]::WriteAllBytes($sharedConfig, $savedShared)
+    $migrationProcess = Start-Process (Join-Path $migrationTarget 'QuickLauncher.exe') -ArgumentList '--updated' -WindowStyle Hidden -PassThru
+    for ($attempt = 0; $attempt -lt 50; $attempt++) {
+        Start-Sleep -Milliseconds 200
+        $migrationProcess.Refresh()
+        if ($migrationProcess.HasExited) { throw 'Shared-storage portable launch exited unexpectedly' }
+        if ($migrationProcess.MainWindowHandle -ne 0) { break }
+    }
+    if ($migrationProcess.MainWindowTitle -ne "Quick Launcher v$version") { throw 'Existing shared settings were not read' }
+    if (-not $migrationProcess.CloseMainWindow() -or -not $migrationProcess.WaitForExit(10000)) { throw 'Shared-storage launcher did not close normally' }
+    $migrationProcess = $null
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($sharedConfig)) -ne [Convert]::ToBase64String($savedShared)) { throw 'Old portable data overwrote the existing shared list' }
+    Write-Output 'PASS: packaged portable legacy migration, all plans and settings retained, original preserved, existing shared list takes priority.'
+}
+finally {
+    if ($migrationProcess -and -not $migrationProcess.HasExited) { $migrationProcess.Kill(); $migrationProcess.WaitForExit(10000) | Out-Null }
+    [IO.File]::WriteAllBytes($sharedConfig, $savedShared)
+}

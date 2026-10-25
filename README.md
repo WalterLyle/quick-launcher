@@ -4,16 +4,16 @@
 
 Windows 桌面小工具，把常用软件、文件、文件夹和网站集中起来，一次打开。
 
-当前版本为 **1.0.1**，支持 Windows 10/11，需要系统具备 .NET Framework 4.7 或更高版本。macOS/Linux 尚未移植，本次不提供这两类发行包。
+当前版本为 **1.0.2**，支持 Windows 10/11，需要系统具备 .NET Framework 4.7 或更高版本。macOS/Linux 尚未移植，本次不提供这两类发行包。
 
 ## 下载与安装
 
 在 [Releases 下载页面](https://github.com/WalterLyle/quick-launcher/releases/latest) 下载：
 
-- **安装版** `QuickLauncher-1.0.1-windows-setup.exe`：安装到当前用户目录，无需管理员权限，提供开始菜单、可选桌面快捷方式和卸载入口。
-- **便携版** `QuickLauncher-1.0.1-windows-portable.zip`：解压到可写目录，直接运行 `QuickLauncher.exe`，保留旁边的 `portable.flag`。
+- **安装版** `QuickLauncher-1.0.2-windows-setup.exe`：安装到当前用户目录，无需管理员权限，提供开始菜单、可选桌面快捷方式和卸载入口。
+- **便携版（免安装）** `QuickLauncher-1.0.2-windows-portable.zip`：解压后直接运行 `QuickLauncher.exe`，保留旁边的 `portable.flag`，用于选择便携更新包。
 
-安装版列表保存在 `%LOCALAPPDATA%\QuickLauncher\items.xml`；便携版列表保存在自身目录的 `data\items.xml`，可随整个目录移动。安装包和便携 ZIP 均不包含个人列表。安装版卸载时保留列表。
+从 v1.0.2 起，安装版和便携版统一将列表、方案与设置保存在当前 Windows 用户的 `%LOCALAPPDATA%\QuickLauncher\items.xml`（通常位于 C 盘）。同一用户切换版本或重新解压后继续使用同一份数据。首次启动便携版且共享配置不存在时，会自动复制旧便携目录的 `data\items.xml`，保留全部方案、延迟和设置及原文件；若共享配置已存在，则优先使用共享配置，不覆盖或自动合并旧列表。安装包和便携 ZIP 均不包含个人列表，卸载安装版也会保留列表。将便携程序文件夹复制到另一台电脑不会自动带走配置，迁移时需另行备份并复制上述配置文件。
 
 两个版本共享单实例限制，运行另一版本前请先退出当前启动器。当前发行包未使用代码签名证书签名。
 
@@ -54,7 +54,7 @@ Windows 桌面小工具，把常用软件、文件、文件夹和网站集中起
 
 以普通权限运行即可；如果以管理员权限运行，Windows 通常阻止从普通资源管理器拖入文件。
 
-安装版配置位置：`%LOCALAPPDATA%\QuickLauncher\items.xml`，上一次配置备份为 `items.xml.bak`。便携版对应自身目录的 `data\items.xml` 和 `items.xml.bak`；也可以通过 `--portable` 参数启用便携模式。
+所有版本的配置位置统一为 `%LOCALAPPDATA%\QuickLauncher\items.xml`，上一次配置备份为同目录的 `items.xml.bak`。`portable.flag` 和 `--portable` 只标记便携更新方式，不再改变配置位置。不同 Windows 用户分别保存自己的数据。
 
 ## 开发
 
