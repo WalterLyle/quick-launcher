@@ -901,6 +901,62 @@ namespace QuickLauncher
         }
 
         // This entry point must never show a form, create a visible tray icon, or launch another process.
+        static void CheckWebsiteLaunchInBackground(string session)
+        {
+            var urls = new[] { "https://example.com/first?q=a&b=2#part", "http://example.com/second", "https://example.com/third" };
+            string browser = @"C:\Program Files\Microsoft\Edge\Application\msedge.exe";
+            var info = WebsiteLaunch.BatchInfo(urls, scheme => browser);
+            Check(info != null && info.FileName == browser && !info.UseShellExecute
+                && info.WorkingDirectory == Path.GetDirectoryName(browser)
+                && info.WindowStyle == ProcessWindowStyle.Normal
+                && info.Arguments == "--new-window " + string.Join(" ", urls.Select(url => "\"" + url + "\"")),
+                "批量网站请求未保留参数、正常窗口或标签顺序");
+            Check(WebsiteLaunch.BatchInfo(urls, scheme => scheme == "https" ? browser : @"C:\other\chrome.exe") == null,
+                "不同协议的默认浏览器被覆盖");
+            Check(WebsiteLaunch.BatchInfo(urls, scheme => @"C:\unknown.exe") == null
+                && WebsiteLaunch.BatchInfo(urls, scheme => null) == null
+                && WebsiteLaunch.BatchInfo(new[] { urls[0], @"C:\document.txt" }, scheme => browser) == null,
+                "不支持的默认应用或文件没有回退至 Shell");
+            var mixed = new[] { urls[0], urls[1], @"C:\file.txt", urls[2], urls[0] };
+            Check(WebsiteLaunch.GroupLength(mixed, new[] { 0, 0, 0, 0, 1 }, 0) == 2
+                && WebsiteLaunch.GroupLength(mixed, new[] { 0, 0, 0, 0, 1 }, 3) == 1,
+                "网站分组跨越了文件或延迟边界");
+            string page = Path.Combine(session, "本地 page.html");
+            File.WriteAllText(page, "<html></html>");
+            string localUrl = Launcher.NormalizeWebsite("file:///" + page.Replace('\\', '/') + "?mode=1#top");
+            var pages = new[] { localUrl, urls[0], urls[1], urls[2] };
+            var pageBatch = WebsiteLaunch.BatchInfo(pages, scheme => scheme == "file" ? null : @"C:\Browser\chrome.exe");
+            Check(pageBatch != null && pageBatch.Arguments == "--new-window " + string.Join(" ", pages.Select(p => "\"" + p + "\"")),
+                "本地 HTML 和在线网页未按列表顺序传给 Chrome");
+            Check(WebsiteLaunch.BatchInfo(new[] { urls[1], localUrl }, scheme => scheme == "https" ? browser : @"C:\other\chrome.exe") == null
+                && WebsiteLaunch.BatchInfo(new[] { urls[0], localUrl.Replace("page.html", "missing.html") }, scheme => browser) == null,
+                "混合网页未保留默认浏览器或未检查本地文件是否存在");
+            var previous = System.Threading.SynchronizationContext.Current;
+            try
+            {
+                using (var form = new MainForm(Path.Combine(session, "website-order.xml"), false, false))
+                {
+                    foreach (string url in pages) form.AddWebsite(url);
+                    System.Threading.SynchronizationContext.SetSynchronizationContext(null);
+                    var sent = new System.Collections.Generic.List<string>();
+                    int batches = 0;
+                    Check(form.OpenItems(false, url => { throw new Exception("网站不应逐项打开"); }, false,
+                        batch => { batches++; sent.AddRange(batch); return true; }).GetAwaiter().GetResult()
+                        && batches == 1 && sent.SequenceEqual(pages), "实际启动流程未按列表顺序批量发送网站");
+                    sent.Clear();
+                    batches = 0;
+                    Check(form.OpenItems(false, sent.Add, false, batch => WebsiteLaunch.TryOpen(batch, scheme => browser,
+                        request => { batches++; return false; })).GetAwaiter().GetResult()
+                        && batches == 1 && sent.SequenceEqual(pages), "浏览器拒绝批量请求后未逐项交给 Shell 或重复尝试批量请求");
+                    sent.Clear();
+                    Check(form.OpenItems(false, sent.Add, false, batch => { throw new IOException("模拟批量启动失败"); })
+                        .GetAwaiter().GetResult() && sent.SequenceEqual(pages), "批量失败后没有按顺序逐项回退");
+                    Check(!form.Visible && !form.IsHandleCreated, "网站顺序测试显示了窗口");
+                }
+            }
+            finally { System.Threading.SynchronizationContext.SetSynchronizationContext(previous); }
+        }
+
         public static int RunBackground()
         {
             string work = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "tests", "work"));
@@ -912,6 +968,7 @@ namespace QuickLauncher
             {
                 CheckSharedConfigInBackground(session);
                 CheckPlansInBackground(session);
+                CheckWebsiteLaunchInBackground(session);
                 var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
                 var badgeField = typeof(MainForm).GetField("updateTrayIcon", flags);
                 var trayField = typeof(MainForm).GetField("trayIcon", flags);
@@ -949,7 +1006,7 @@ namespace QuickLauncher
                     form.Dispose();
                     Check(badgeField.GetValue(form) == null, "退出时未释放托盘徽标");
                 }
-                File.WriteAllText(report, "PASS: 无窗口验证；安装版与便携版统一存储、旧便携列表完整迁移、已有共享列表优先、清空后不重复导入、迁移失败保留原文件、便携更新类型保留；旧列表迁移、多方案保存与恢复、方案改名与删除、原文件保留、延迟输入校验与离屏预览、当前方案启动、延迟稳定排序、同组拖拽、程序与快捷方式统一默认零延迟及已有延迟保留、绝对延迟计时；托盘蓝色更新圆点、多尺寸与透明背景、版本提示、中英文、离线保留、无更新清除、重复切换及退出资源释放。\r\n");
+                File.WriteAllText(report, "PASS: 无窗口验证；本地 HTML 与在线网页顺序、分组和逐项回退；安装版与便携版统一存储、旧便携列表完整迁移、已有共享列表优先、清空后不重复导入、迁移失败保留原文件、便携更新类型保留；旧列表迁移、多方案保存与恢复、方案改名与删除、原文件保留、延迟输入校验与离屏预览、当前方案启动、延迟稳定排序、同组拖拽、程序与快捷方式统一默认零延迟及已有延迟保留、绝对延迟计时；托盘蓝色更新圆点、多尺寸与透明背景、版本提示、中英文、离线保留、无更新清除、重复切换及退出资源释放。\r\n");
                 return 0;
             }
             catch (Exception ex)

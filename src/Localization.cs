@@ -75,7 +75,7 @@ namespace QuickLauncher
             { "选择要添加的文件夹", "Choose a folder to add" },
             { "程序路径太长，请将软件放到较短的路径后再启用开机自启。", "The program path is too long. Move the app to a shorter path before enabling startup." },
             { "请输入有效网址，例如 https://www.example.com。", "Enter a valid website address, such as https://www.example.com." },
-            { "请输入有效的 http 或 https 网站地址。", "Enter a valid HTTP or HTTPS website address." },
+            { "请输入 HTTP、HTTPS 网址或本地 HTML 网页的 file:/// 地址。", "Enter an HTTP or HTTPS URL or a file:/// URL for a local HTML page." },
             { "文件已移动或删除", "The file has been moved or deleted" }, { "列表格式无效", "Invalid item list format" },
             { "设置开机自启失败：", "Could not change Windows startup settings: " },
             { "无法打开作者主页：", "Could not open the author's page: " },

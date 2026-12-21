@@ -111,26 +111,45 @@ namespace QuickLauncher
         public static bool IsWebsite(string value)
         {
             Uri uri;
+            if (IsLocalPage(value)) return true;
             return Uri.TryCreate(value, UriKind.Absolute, out uri)
                 && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
                 && !string.IsNullOrEmpty(uri.Host);
         }
+        internal static bool IsLocalPage(string value)
+        {
+            Uri uri;
+            if (value == null || !value.StartsWith("file:///", StringComparison.OrdinalIgnoreCase)
+                || !Uri.TryCreate(value, UriKind.Absolute, out uri) || !uri.IsFile || uri.IsUnc || uri.Host.Length != 0)
+                return false;
+            string path = uri.LocalPath;
+            return path.Length > 3 && path[1] == ':' && path[2] == '\\'
+                && path.IndexOf(':', 2) < 0 && path.IndexOfAny(Path.GetInvalidPathChars()) < 0
+                && (path.EndsWith(".html", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".htm", StringComparison.OrdinalIgnoreCase));
+        }
         public static string NormalizeWebsite(string input)
         {
             string value = (input ?? "").Trim();
+            if (IsLocalPage(value)) return new Uri(value).AbsoluteUri;
             if (value.Length == 0 || value.Any(char.IsWhiteSpace)) throw new FormatException(UiText.T("请输入有效网址，例如 https://www.example.com。"));
             if (value.IndexOf("://", StringComparison.Ordinal) < 0) value = "https://" + value;
-            if (!IsWebsite(value)) throw new FormatException(UiText.T("请输入有效的 http 或 https 网站地址。"));
+            if (!IsWebsite(value)) throw new FormatException(UiText.T("请输入 HTTP、HTTPS 网址或本地 HTML 网页的 file:/// 地址。"));
             return new Uri(value).AbsoluteUri;
         }
         public static string Normalize(string path) { return IsWebsite(path) ? new Uri(path).AbsoluteUri : Path.GetFullPath(path); }
-        public static bool Exists(string path) { return IsWebsite(path) || File.Exists(path) || Directory.Exists(path); }
+        public static bool Exists(string path) { return IsLocalPage(path) ? File.Exists(new Uri(path).LocalPath) : IsWebsite(path) || File.Exists(path) || Directory.Exists(path); }
         public static string DisplayName(string path)
         {
+            if (IsLocalPage(path)) return Path.GetFileName(new Uri(path).LocalPath);
             return IsWebsite(path) ? new Uri(path).Host : Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar));
         }
         public static ProcessStartInfo StartInfo(string path)
         {
+            if (IsLocalPage(path))
+            {
+                if (!Exists(path)) throw new FileNotFoundException(UiText.T("文件已移动或删除"), path);
+                return WebsiteLaunch.LocalPageInfo(path);
+            }
             if (IsWebsite(path)) return new ProcessStartInfo { FileName = Normalize(path), UseShellExecute = true };
             if (!Exists(path)) throw new FileNotFoundException(UiText.T("文件已移动或删除"), path);
             return new ProcessStartInfo { FileName = path, UseShellExecute = true,
@@ -1015,16 +1034,18 @@ namespace QuickLauncher
             if (paths.Count == 0) SetStatus("拖入文件，或点击“添加文件”“添加网站”开始。");
             else SetStatus("共 {0} 项 · {1}", paths.Count, UiText.T(dirty ? "尚未保存" : "已保存"));
         }
-        public async Task<bool> OpenItems(bool exit, Action<string> launch = null, bool showErrors = true)
+        public async Task<bool> OpenItems(bool exit, Action<string> launch = null, bool showErrors = true,
+            Func<string[], bool> launchWebsites = null)
         {
-            return await OpenSnapshot(paths.ToArray(), exit, launch, showErrors);
+            return await OpenSnapshot(paths.ToArray(), exit, launch, showErrors, launchWebsites);
         }
         internal async Task<bool> OpenSelectedItems(Action<string> launch = null, bool showErrors = true)
         {
             var selected = list.SelectedIndices.Cast<int>().OrderBy(index => index).Select(index => paths[index]).ToArray();
             return await OpenSnapshot(selected, false, launch, showErrors);
         }
-        async Task<bool> OpenSnapshot(string[] snapshot, bool exit, Action<string> launch, bool showErrors)
+        async Task<bool> OpenSnapshot(string[] snapshot, bool exit, Action<string> launch, bool showErrors,
+            Func<string[], bool> launchWebsites = null)
         {
             if (busy || snapshot.Length == 0) return false;
             if (dirty && !Persist()) return false;
@@ -1038,6 +1059,8 @@ namespace QuickLauncher
             int sent = 0;
             bool cancelled = false;
             Action<string> opener = launch ?? Launcher.Open;
+            int websiteFallbackUntil = 0;
+            Func<string[], bool> websiteOpener = launchWebsites ?? (launch == null ? WebsiteLaunch.TryOpen : (Func<string[], bool>)null);
             try
             {
                 for (int i = 0; i < snapshot.Length; i++)
@@ -1049,6 +1072,17 @@ namespace QuickLauncher
                         milliseconds => Task.Delay(milliseconds, launchCancellation.Token));
                     SetStatus("正在打开 {0} / {1}…", i + 1, snapshot.Length);
                     string path = snapshot[i];
+                    int groupLength = websiteOpener != null && i >= websiteFallbackUntil
+                        ? WebsiteLaunch.GroupLength(snapshot, delays, i) : 1;
+                    if (groupLength > 1)
+                    {
+                        var websites = snapshot.Skip(i).Take(groupLength).ToArray();
+                        bool opened = false;
+                        try { opened = await Task.Run(() => websiteOpener(websites)); }
+                        catch (Exception) { /* Retry each URL through the Shell below. */ }
+                        if (opened) { sent += groupLength; i += groupLength - 1; continue; }
+                        websiteFallbackUntil = i + groupLength;
+                    }
                     try
                     {
                         if (await Task.Run(() => Launcher.IsRunningApplication(path))) { skipped++; continue; }
