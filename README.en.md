@@ -4,14 +4,14 @@
 
 A lightweight Windows desktop utility that opens your applications, files, folders, and websites together.
 
-Version **1.0.2** supports Windows 10/11 with .NET Framework 4.7 or later. macOS and Linux ports are not available yet. The interface supports Simplified Chinese and English.
+Version **1.0.3** supports Windows 10/11 with .NET Framework 4.7 or later. macOS and Linux ports are not available yet. The interface supports Simplified Chinese and English.
 
 ## Download and installation
 
 Download from the [Releases page](https://github.com/WalterLyle/quick-launcher/releases/latest):
 
-- **Installer:** `QuickLauncher-1.0.2-windows-setup.exe`. Installs for the current user without administrator access and provides a Start menu entry, an optional desktop shortcut, and an uninstaller.
-- **Portable (no installation):** `QuickLauncher-1.0.2-windows-portable.zip`. Extract and run `QuickLauncher.exe`. Keep `portable.flag` beside the executable so updates use the portable package.
+- **Installer:** `QuickLauncher-1.0.3-windows-setup.exe`. Installs for the current user without administrator access and provides a Start menu entry, an optional desktop shortcut, and an uninstaller.
+- **Portable (no installation):** `QuickLauncher-1.0.3-windows-portable.zip`. Extract and run `QuickLauncher.exe`. Keep `portable.flag` beside the executable so updates use the portable package.
 
 Starting with v1.0.2, both editions store lists, plans and settings in the current Windows user's `%LOCALAPPDATA%\QuickLauncher\items.xml` (normally on drive C). Switching editions or extracting a fresh copy uses the same data. If the shared file does not exist, the portable edition automatically copies its old `data\items.xml`, preserving all plans, delays and preferences and leaving the original file intact. An existing shared file takes priority and is never overwritten or automatically merged with an old list. Neither download includes a personal launch list. Uninstalling the installed edition preserves your list. Moving the portable program folder to another PC does not transfer settings; back up and copy the shared configuration separately.
 

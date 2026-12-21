@@ -7,5 +7,5 @@ using System.Runtime.Versioning;
 [assembly: AssemblyDescription("QuickLauncher — open your applications, files and websites together")]
 [assembly: AssemblyProduct("QuickLauncher")]
 [assembly: AssemblyCopyright("Copyright © 2026 QuickLauncher contributors")]
-[assembly: AssemblyVersion("1.0.2.0")]
-[assembly: AssemblyFileVersion("1.0.2.0")]
+[assembly: AssemblyVersion("1.0.3.0")]
+[assembly: AssemblyFileVersion("1.0.3.0")]
