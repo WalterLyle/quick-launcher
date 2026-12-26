@@ -19,13 +19,41 @@ namespace QuickLauncher
         {
             return "\"" + Path.GetFullPath(executable) + "\"" + (portable ? " --portable" : "");
         }
+        const string Marker = " --autostart";
+
+        internal static void UpgradeLegacy(string executable, string keyPath = RunKey)
+        {
+            try
+            {
+                using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(keyPath, true))
+                {
+                    if (key == null) return;
+                    string current = key.GetValue("QuickLauncher") as string;
+                    if (string.Equals(current, Command(executable, false), StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(current, Command(executable, true), StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (current.Length + Marker.Length <= 260)
+                            key.SetValue("QuickLauncher", current + Marker);
+                    }
+                }
+            }
+            catch (UnauthorizedAccessException) { }
+            catch (System.Security.SecurityException) { }
+            catch (IOException) { }
+        }
+
         internal static bool IsEnabled(string command, string keyPath = RunKey)
         {
             using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(keyPath))
-                return key != null && string.Equals(key.GetValue("QuickLauncher") as string, command, StringComparison.OrdinalIgnoreCase);
+            {
+                string current = key == null ? null : key.GetValue("QuickLauncher") as string;
+                return string.Equals(current, command, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(current, command + Marker, StringComparison.OrdinalIgnoreCase);
+            }
         }
         internal static void SetEnabled(bool enabled, string command, string keyPath = RunKey)
         {
+            command += Marker;
             if (enabled && command.Length > 260) throw new InvalidOperationException(UiText.T("程序路径太长，请将软件放到较短的路径后再启用开机自启。"));
             using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(keyPath))
             {
@@ -1119,6 +1147,11 @@ namespace QuickLauncher
 
     static class Program
     {
+        internal static bool ShouldActivateExisting(string[] args)
+        {
+            return !args.Any(arg => string.Equals(arg, "--autostart", StringComparison.OrdinalIgnoreCase));
+        }
+
         internal static MainForm CreateMainForm(string config, string[] args, bool checkForUpdates = true)
         {
             return new MainForm(config, checkForUpdates,
@@ -1145,7 +1178,7 @@ namespace QuickLauncher
             {
                 if (!instance.IsOwner)
                 {
-                    SingleInstance.ActivateExisting();
+                    if (ShouldActivateExisting(args)) SingleInstance.ActivateExisting();
                     return 0;
                 }
                 string config;
@@ -1162,6 +1195,7 @@ namespace QuickLauncher
                         + ex.Message, "QuickLauncher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return 1;
                 }
+                StartupRegistration.UpgradeLegacy(Application.ExecutablePath);
                 Application.Run(CreateMainForm(config, args));
             }
             return 0;

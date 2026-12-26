@@ -57,7 +57,8 @@ begin
   begin
     Expected := '"' + ExpandConstant('{app}\QuickLauncher.exe') + '"';
     if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'QuickLauncher', Command) then
-      if (CompareText(Command, Expected) = 0) or (CompareText(Command, Expected + ' --portable') = 0) then
+      if (CompareText(Command, Expected) = 0) or (CompareText(Command, Expected + ' --portable') = 0) or
+         (CompareText(Command, Expected + ' --autostart') = 0) or (CompareText(Command, Expected + ' --portable --autostart') = 0) then
         RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'QuickLauncher');
   end;
 end;

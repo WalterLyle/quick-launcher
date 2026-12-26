@@ -966,6 +966,33 @@ namespace QuickLauncher
             Directory.CreateDirectory(session);
             try
             {
+                Check(Program.ShouldActivateExisting(new string[0])
+                    && Program.ShouldActivateExisting(new[] { "--portable" })
+                    && !Program.ShouldActivateExisting(new[] { "--autostart" })
+                    && !Program.ShouldActivateExisting(new[] { "--portable", "--AUTOSTART" }),
+                    "手动启动应恢复窗口，重复自启应保持静默");
+                string testKey = @"Software\QuickLauncherTest-" + Guid.NewGuid().ToString("N");
+                string exe = Path.Combine(session, "test folder", "QuickLauncher.exe");
+                try
+                {
+                    using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(testKey))
+                    foreach (bool portable in new[] { false, true })
+                    {
+                        string command = StartupRegistration.Command(exe, portable);
+                        key.SetValue("QuickLauncher", command);
+                        StartupRegistration.UpgradeLegacy(exe + ".other", testKey);
+                        Check(command == (string)key.GetValue("QuickLauncher"), "误改其他副本的自启项");
+                        StartupRegistration.UpgradeLegacy(exe, testKey);
+                        StartupRegistration.UpgradeLegacy(exe, testKey);
+                        Check(command + " --autostart" == (string)key.GetValue("QuickLauncher")
+                            && StartupRegistration.IsEnabled(command, testKey), "旧自启项升级失败");
+                        StartupRegistration.SetEnabled(false, command, testKey);
+                        Check(key.GetValue("QuickLauncher") == null, "取消自启失败");
+                        StartupRegistration.SetEnabled(true, command, testKey);
+                        Check(command + " --autostart" == (string)key.GetValue("QuickLauncher"), "新自启项缺少参数");
+                    }
+                }
+                finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKey(testKey, false); }
                 CheckSharedConfigInBackground(session);
                 CheckPlansInBackground(session);
                 CheckWebsiteLaunchInBackground(session);
