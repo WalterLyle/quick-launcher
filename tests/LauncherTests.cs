@@ -957,6 +957,16 @@ namespace QuickLauncher
             finally { System.Threading.SynchronizationContext.SetSynchronizationContext(previous); }
         }
 
+        static string DelayedStartupConfig(string session)
+        {
+            string config = Path.Combine(session, "hidden-startup.xml");
+            var workspace = new LaunchWorkspace();
+            workspace.Current.Paths.Add(Application.ExecutablePath);
+            workspace.Current.SetDelay(Application.ExecutablePath, 5);
+            workspace.Save(config, true, "zh-CN");
+            return config;
+        }
+
         public static int RunBackground()
         {
             string work = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "tests", "work"));
@@ -999,6 +1009,12 @@ namespace QuickLauncher
                 var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
                 var badgeField = typeof(MainForm).GetField("updateTrayIcon", flags);
                 var trayField = typeof(MainForm).GetField("trayIcon", flags);
+                using (var delayed = Program.CreateMainForm(DelayedStartupConfig(session), new[] { "--autostart" }, false))
+                {
+                    Check((bool)typeof(MainForm).GetField("startHidden", flags).GetValue(delayed)
+                        && !delayed.Visible && !delayed.IsHandleCreated && trayField.GetValue(delayed) == null,
+                        "延时自启应从隐藏状态开始");
+                }
                 using (var form = new MainForm(Path.Combine(session, "test-config.xml"), false, false))
                 {
                     Check(badgeField.GetValue(form) == null, "无更新时出现徽标");
@@ -1139,11 +1155,11 @@ namespace QuickLauncher
                 string autoTarget = "https://example.com/startup";
                 Launcher.Save(autoConfig, new[] { autoTarget }, true);
                 Check(Launcher.LoadAutoOpen(autoConfig), "自动打开设置未保存");
-                string hiddenConfig = Path.Combine(session, "hidden-startup.xml");
+                string hiddenConfig = DelayedStartupConfig(session);
                 // The launcher itself is skipped, so this exercises the real startup
                 // message loop without opening any external application.
-                Launcher.Save(hiddenConfig, new[] { Application.ExecutablePath }, true);
-                using (var hiddenForm = new MainForm(hiddenConfig, false))
+
+                using (var hiddenForm = Program.CreateMainForm(hiddenConfig, new[] { "--autostart" }, false))
                 using (var startupTimer = new System.Windows.Forms.Timer { Interval = 20 })
                 {
                     int visibleEvents = 0, shownEvents = 0;
@@ -1158,9 +1174,9 @@ namespace QuickLauncher
                             var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
                             bool handled = (bool)typeof(MainForm).GetField("startupHandled", flags).GetValue(hiddenForm);
                             bool busy = (bool)typeof(MainForm).GetField("busy", flags).GetValue(hiddenForm);
-                            if ((!handled || busy) && hiddenStartupTimeout.ElapsedMilliseconds < 5000) return;
+                            if ((!handled || busy) && hiddenStartupTimeout.ElapsedMilliseconds < 15000) return;
                             startupTimer.Stop();
-                            Check(handled && !busy, "隐藏启动未完成自动打开");
+                            Check(handled && !busy && hiddenStartupTimeout.ElapsedMilliseconds >= 4900, "隐藏启动未按延时完成自动打开");
                             var tray = (NotifyIcon)typeof(MainForm).GetField("trayIcon", flags).GetValue(hiddenForm);
                             Check(!hiddenForm.Visible && visibleEvents == 0 && shownEvents == 0 && tray.Visible,
                                 "自动启动曾显示窗口或未保留托盘图标");
@@ -1178,7 +1194,7 @@ namespace QuickLauncher
                     if (startupError != null) throw startupError;
                 }
                 Launcher.Save(hiddenConfig, new[] { autoTarget }, true);
-                using (var hiddenFailure = new MainForm(hiddenConfig, false))
+                using (var hiddenFailure = Program.CreateMainForm(hiddenConfig, new[] { "--autostart" }, false))
                 {
                     hiddenFailure.Show();
                     Check(!hiddenFailure.Visible, "自动启动首次 Show 未被抑制");
